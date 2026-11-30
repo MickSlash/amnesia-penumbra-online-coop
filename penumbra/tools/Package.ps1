@@ -37,7 +37,10 @@ $hashes=@()
 Get-ChildItem -LiteralPath $release -File -Recurse | ForEach-Object {
     $hashes+=[ordered]@{file=$_.FullName.Substring($release.Length+1).Replace('\','/'); sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash; bytes=$_.Length}
 }
-$manifest=[ordered]@{version="$version-experimental"; protocol_version=8; source_commit=$revision; created_utc=[DateTime]::UtcNow.ToString('o'); full_campaign_certified=$false; files=$hashes}
+# Il protocollo si legge dal codice, così il manifest non resta indietro
+$protocolMatch=[regex]::Match((Get-Content -LiteralPath (Join-Path $root 'game/network/NetSession.h') -Raw), 'ProtocolVersion\s*=\s*(\d+)')
+if(-not $protocolMatch.Success) {throw 'ProtocolVersion not found in game/network/NetSession.h'}
+$manifest=[ordered]@{version="$version-experimental"; protocol_version=[int]$protocolMatch.Groups[1].Value; source_commit=$revision; created_utc=[DateTime]::UtcNow.ToString('o'); full_campaign_certified=$false; files=$hashes}
 $manifest | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $release 'manifest.json') -Encoding UTF8
 $zip=Join-Path $packages ($name+'.zip')
 Compress-Archive -LiteralPath $release -DestinationPath $zip
