@@ -31,7 +31,8 @@ their own movement predicted locally so it does not feel laggy.
   jump, run and grab objects.
 - Saves are written on the host. Death and checkpoints are shared.
 - Automatic reconnect after a short disconnect. If the host disappears for good, the
-  client can take over from the last checkpoint it received.
+  client can take over from the last checkpoint it received. This works on direct
+  connections where both PCs can reach each other, not over a Steam invite.
 - Optional Steam integration: Steam shows you as playing Amnesia, and from v0.6.0 the host
   can **invite a Steam friend** instead of sharing an IP (see *Connecting*; not yet tested
   between two real Steam accounts).
@@ -107,8 +108,8 @@ used 1280×720, which looked blurry on larger screens.
 
 The executables are built from this repository and are not code-signed, so Windows
 SmartScreen or an antivirus may flag them as unknown. They are not malware: you can
-build them yourself from source (see below). The `manifest.json` in every package lists
-the SHA-256 of each executable, so you can check that you got the same files as your
+build them yourself from source (see below). Each release includes `SHA256SUMS.txt` with
+the SHA-256 of every ZIP, so you can check that you downloaded the same files as your
 partner.
 
 ### Reporting problems
@@ -218,6 +219,15 @@ Tests that run the real game need the original game data and stay local, for exa
 ./amnesia/tests/network/RunImpairedNetworkTest.ps1 -GameDirectory '<Amnesia>' -StartMap 07_archives_cellar.map -Gate
 ./penumbra/tests/network/RunNativeTest.ps1 -GameDirectory '<Penumbra>/redist' -Mode hammer -OneWayDelayMs 35
 ```
+
+## How it was built
+
+I designed and directed the online layer, and wrote the prompts for it. The code was written
+largely by AI coding agents (Claude, plus a few commits by OpenAI Codex): I read what they
+produced, gave corrections and instructions, and tested every build in the game myself,
+finding and reporting bugs (QA), including a full two-player playthrough. Commits written this
+way carry a `Co-Authored-By` trailer. The engines and games are Frictional Games' GPL code, and
+the online version grew from The Born's local co-op mod (see Credits).
 
 ## Credits
 

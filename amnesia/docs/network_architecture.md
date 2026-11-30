@@ -71,7 +71,7 @@ non esegue una seconda copia di AngelScript. Gli eventi di presentazione coprono
 solo i tipi elencati: questo non implica che ogni funzione script della campagna
 abbia già una replica. Una disconnessione conserva il mondo e P2, mette la campagna in pausa e avvia il recupero. Il client riprova lo stesso endpoint con identità persistente. Un checkpoint completo e validato consente di trasferire autorità e invertire i giocatori; il nuovo host aspetta il partner.
 
-## Protocollo (versione 18)
+## Protocollo (versione 19)
 
 Questa sezione è nata con il protocollo 7; dove il codice è cambiato fa fede
 `amnesia/src/game/network/NetSession.h`, che documenta ogni versione. Le ultime:
@@ -130,7 +130,7 @@ Il protocollo 6 evita connessioni con client precedenti che rifiutavano Snapshot
 sul canale 0. Life conserva la semantica di morte/ripresa e la coda da 64 elementi.
 
 Entità, media, presentazione e checkpoint vengono rinviati se i byte affidabili
-in coda/in volo, incluso il nuovo messaggio, superano 32 KiB o se un pacchetto
+in coda/in volo, incluso il nuovo messaggio, superano 8 KiB (`Session::BulkReady`) o se un pacchetto
 attende un ACK da oltre 250 ms oppure è in ritrasmissione. I chiamanti conservano
 lo stato da inviare e riprovano; i delta del mondo/media si aggiornano all'ultimo
 stato disponibile. Gli snapshot di riserva, Life e controllo restano inviabili.

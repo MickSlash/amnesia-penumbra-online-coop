@@ -14,7 +14,8 @@ criteria. This preparation does not change the playable Windows mod.
 
 Two players with an authoritative host, shared inventory/campaign, world and
 player replication, host saves, shared death/checkpoints, synchronized audio,
-particles and script presentation. Current protocol: **16**. Includes complete
+particles and script presentation. Current protocol: **19** (every version is
+documented in `src/game/network/NetSession.h`). Includes complete
 journal history, a ready lobby, automatic reconnect, checkpoint-based host
 migration and bounded horizontal client movement prediction.
 The full campaign has been finished once by two players; Hard mode and custom
@@ -47,7 +48,9 @@ For the original Steam edition, keep Steam open and select **Show Amnesia on
 Steam** in the launcher. Lux loads the installed original x64 runtime, validates
 App ID 57300 and the active license, and registers the official game as running.
 No Steam DLL is distributed. Uncheck the option for non-Steam installations.
-This does not add achievements, Cloud saves, Steam invites or matchmaking.
+From v0.6.0 the host can also invite a Steam friend through a friends-only lobby
+(tested with a stand-in for Steam, not yet between two real accounts). There are
+no achievements, Cloud saves or public matchmaking.
 See the [Steam integration QA report](docs/qa_steam_2026-10-03.md).
 
 ### Recovery and remaining limits
@@ -71,7 +74,8 @@ and WAN partitions need more testing.
 
 Tested with Visual Studio 2026 Community, MSVC v145, Windows SDK 10.0.26100.0.
 Retain the extracted upstream HPL2 dependencies described below. ENet 1.3.18
-is built from included MIT source. An x64 OpenAL runtime is required.
+is built from the included MIT source, with small Windows changes to its UDP
+service (at most 64 buffers) and packet diagnostics. An x64 OpenAL runtime is required.
 
 ```powershell
 msbuild amnesia/src/game/Lux.vcxproj /m /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=v145
