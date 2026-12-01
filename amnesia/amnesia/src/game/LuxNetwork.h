@@ -236,6 +236,11 @@ private:
     void ApplyPendingPlayerSave(cLuxMap* map);
     // AMNESIA_NET_TEST_PARTY: prova con 3-4 istanze vere (host e client).
     void UpdatePartyTest(cLuxMap* map);
+    // AMNESIA_NET_TEST_LOBBY: lobby dal menu con 2-4 istanze (Pronto, avvio
+    // rifiutato, rimozione di un giocatore, nuova campagna per tutti).
+    void UpdateLobbyTest();
+    unsigned mLobbyTestStage = 0; bool mLobbyTestKicked = false;
+    std::chrono::steady_clock::time_point mLobbyTestAt;
     // Identificazione dei giocatori (protocollo 20): nickname sopra i compagni
     // (Online/Nameplates: 0 nascosti, 1 sempre se in vista, 2 solo guardandoli
     // da vicino - predefinito -, 3 entro una distanza), mai attraverso muri o

@@ -460,6 +460,10 @@ static void SnapshotReliableHoleTest() {
     auto send=[&](const std::vector<uint8_t>& bytes,uint8_t channel,uint32_t flags) {
         Check(enet_peer_send(peer,channel,enet_packet_create(bytes.data(),bytes.size(),flags))==0,"raw server send");
     };
+    // Avviso di caricamento non sequenziato arrivato prima del Welcome (jitter):
+    // il client non ancora pronto lo ignora e non chiude il collegamento.
+    { std::vector<uint8_t> loading = {'A','O',uint8_t(ProtocolVersion >> 8),uint8_t(ProtocolVersion),uint8_t(Message::Loading)};
+      send(loading,0,ENET_PACKET_FLAG_UNSEQUENCED); pump(60); Check(client.AttemptActive() && !client.Connected(),"early unsequenced loading notice ignored before Welcome"); }
     Snapshot state; state.epoch=1;
     auto welcome=EncodeSnapshot(state); welcome.resize(19); std::fill(welcome.begin()+5,welcome.end(),uint8_t(0));
     welcome[4]=uint8_t(Message::Welcome); welcome[8]=2; welcome[16]=1; welcome[17]=uint8_t(27049>>8); welcome[18]=uint8_t(27049 & 0xff);

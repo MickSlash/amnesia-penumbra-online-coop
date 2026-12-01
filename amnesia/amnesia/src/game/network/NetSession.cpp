@@ -593,6 +593,10 @@ void Session::RecoverConnection(const char* why) {
 }
 void Session::Receive(const uint8_t* p, size_t n, uint8_t channel) {
     if (!ValidHeader(p, n)) { Reject("malformed packet or incompatible protocol"); return; }
+    // Le copie non sequenziate dell'avviso di caricamento (BeginMapLoad) possono
+    // superare il Welcome quando i pacchetti arrivano in disordine (jitter): un
+    // client non ancora pronto le ignora invece di chiudere il collegamento.
+    if (!ready_ && role_ == Role::Client && channel == 0 && n == 5 && p[4] == uint8_t(Message::Loading)) return;
     if (!ready_ && role_ == Role::Host && channel == 0 && n == 15 && p[4] == uint8_t(Message::Hello)) {
         const uint64_t identity = (uint64_t(R32(p + 5)) << 32) | R32(p + 9);
         if(!identity || !R16(p + 13) || (expectedIdentity_ && identity != expectedIdentity_)) { Reject("different resume identity"); return; }

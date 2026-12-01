@@ -234,6 +234,8 @@ void cLuxNetwork::OnStart() {
     uint16_t port = online::DefaultPort;
     const char* portText = std::getenv("AMNESIA_NET_PORT");
     if (portText && !Port(portText, port)) { NetLog("[NET] Invalid AMNESIA_NET_PORT"); return; }
+    // Prova della lobby: come dal menu, si parte "non pronto".
+    if (TestFlag("AMNESIA_NET_TEST_LOBBY")) SetLocalReady(false);
     if (std::string(role) == "host") Host(port);
     else if (std::string(role) == "client") {
         const char* address = std::getenv("AMNESIA_NET_ADDRESS");
@@ -378,6 +380,7 @@ void cLuxNetwork::Update(float timeStep) {
     }
     UpdateRecoveryTest();
     UpdateMenuTest();
+    UpdateLobbyTest();
     UpdateCampaignStartTest();
     UpdateCheckpoint(timeStep);
     if(IsClientReplica() && gpBase->mpEngine->GetUpdater()->GetCurrentContainerName() != "Default") {
@@ -647,11 +650,22 @@ void cLuxNetwork::UpdatePartyTest(cLuxMap* map) {
     // Interazioni: ogni ospite raccoglie il proprio acciarino; deve andare a lui.
     if(mPartyTargetsDone && !mPartyItemsSpawned) {
         mPartyItemsSpawned = true;
+        // Ogni ospite accanto all'host (il punto di partenza è libero), rivolto
+        // come lui: il percorso fatto camminando può finire dietro una
+        // ragnatela o un altro oggetto che prende il fuoco dell'interazione.
+        auto* hostBody = gpBase->mpPlayer->GetCharacterBody();
+        const float hostYaw = hostBody->GetYaw();
+        const cVector3f right(std::cos(hostYaw), 0, -std::sin(hostYaw));
+        const float offsets[] = {0, 0.7f, -0.7f, 1.4f, -1.4f};
         EachLink([&](cLuxNetLink& link, uint8_t id) {
             cLuxPlayer* player = &link == static_cast<cLuxNetLink*>(this) ? gpBase->mpPlayer2 : link.mLinkPlayer;
-            if(!link.mSession || !link.mSession->Connected() || !player || !player->GetCamera()) return;
+            if(!link.mSession || !link.mSession->Connected() || !player || !player->GetCamera() || !player->GetCharacterBody()) return;
+            const cVector3f feet = hostBody->GetFeetPosition() + right * offsets[std::min<int>(id - 1, 4)] + cVector3f(0, 0.02f, 0);
+            player->GetCharacterBody()->SetFeetPosition(feet); player->GetCharacterBody()->SetForceVelocity(cVector3f(0));
+            player->GetCharacterBody()->SetYaw(hostYaw); player->GetCamera()->SetYaw(hostYaw); player->GetCamera()->SetPitch(0);
             const std::string name = "online_party_item_" + std::to_string(id);
-            const cVector3f position = player->GetCamera()->GetPosition() + player->GetCamera()->GetForward() * 1.0f;
+            const cVector3f forward(-std::sin(hostYaw), 0, -std::cos(hostYaw));
+            const cVector3f position = feet + cVector3f(0, 1.1f, 0) + forward * 0.8f;
             map->CreateEntity(name, "entities/item/tinderbox/tinderbox.ent", cMath::MatrixTranslate(position), cVector3f(1));
             iLuxEntity* fixture = map->GetEntityByName(name);
             if(fixture && fixture->GetEntityType() == eLuxEntityType_Prop) {
@@ -667,7 +681,17 @@ void cLuxNetwork::UpdatePartyTest(cLuxMap* map) {
         EachLink([&](cLuxNetLink& link, uint8_t id) {
             if(!mPartyItemStart.count(id) || mPartyItemDone[id]) return;
             cLuxPlayer* player = &link == static_cast<cLuxNetLink*>(this) ? gpBase->mpPlayer2 : link.mLinkPlayer;
-            if(map->GetEntityByName("online_party_item_" + std::to_string(id))) { all = false; return; }
+            if(iLuxEntity* item = map->GetEntityByName("online_party_item_" + std::to_string(id))) {
+                all = false;
+                if(logNow && player && player->GetCamera() && item->GetEntityType() == eLuxEntityType_Prop && static_cast<iLuxProp*>(item)->GetBodyNum()) {
+                    const cVector3f to = static_cast<iLuxProp*>(item)->GetBody(0)->GetLocalPosition() - player->GetCamera()->GetPosition();
+                    const float angle = cMath::ToDeg(std::acos(std::max(-1.0f, std::min(1.0f, cMath::Vector3Dot(cMath::Vector3Normalize(to), player->GetCamera()->GetForward())))));
+                    NetLog("[NET/TEST] Party item waiting player=" + std::to_string(id) + " distance_m=" + std::to_string(to.Length()) + " aim_error_deg=" + std::to_string(angle) +
+                        " focus=" + (player->GetEntityInFocus() ? player->GetEntityInFocus()->GetName() : std::string("none")) +
+                        " state=" + std::to_string(int(player->GetCurrentState())) + " active=" + std::to_string(player->IsActive()));
+                }
+                return;
+            }
             mPartyItemDone[id] = true;
             const bool mine = player && player->GetTinderboxes() == mPartyItemStart[id] + 1;
             NetLog(std::string("[NET/TEST] ") + (mine ? "Party item picked by its own player " : "FAIL party item went to someone else, player ") + std::to_string(id));
@@ -1128,6 +1152,82 @@ void cLuxNetwork::UpdateExtraAvatars(cLuxMap* map, const online::Snapshot& shown
 }
 bool cLuxNetwork::OwnsRemotePlayer2() const {
     return mRemotePlayer2 && mRemotePlayer2 == gpBase->mpPlayer2;
+}
+void cLuxNetwork::UpdateLobbyTest() {
+    if(!mSmokeSeconds || !TestFlag("AMNESIA_NET_TEST_LOBBY") || mLobbyTestStage >= 90) return;
+    const int expected = std::max(2, std::min(int(online::MaxPlayers), std::atoi(std::getenv("AMNESIA_NET_PLAYERS") ? std::getenv("AMNESIA_NET_PLAYERS") : "2")));
+    const auto now = std::chrono::steady_clock::now();
+    if(!mLobbyTestAt.time_since_epoch().count()) mLobbyTestAt = now;
+    const float age = std::chrono::duration<float>(now - mLobbyTestAt).count();
+    auto* menu = gpBase->mpMainMenu;
+    auto press = [&](const char* name) {
+        auto* widget = menu ? menu->GetSet()->GetWidgetFromName(name) : NULL;
+        return widget && widget->IsEnabled() && widget->ProcessMessage(eGuiMessage_ButtonPressed, cGuiMessageData(0));
+    };
+    auto names = [&]() {
+        std::string text;
+        for(const auto& entry : Roster()) text += " " + std::to_string(entry.id) + ":" + (entry.name.empty() ? "-" : entry.name) +
+            (entry.connected ? (entry.ready ? "/ready" : "/not_ready") : "/away");
+        return text;
+    };
+    auto fail = [&](const std::string& why) { NetLog("[NET/TEST] FAIL lobby " + why); mLobbyTestStage = 99; };
+    if(std::chrono::duration<float>(now - mSmokeStart).count() > float(mSmokeSeconds) - 3 && mLobbyTestStage < 90) { fail("timeout at stage " + std::to_string(mLobbyTestStage) + names()); return; }
+    if(mSession->GetRole() == online::Role::Host) {
+        if(mLobbyTestStage == 0 && menu && !gpBase->mpMapHandler->MapIsLoaded()) { menu->SetWindowActive(eLuxMainMenuWindow_Online); mLobbyTestStage = 1; return; }
+        if(mLobbyTestStage == 1 && ConnectedPlayers() == expected) {
+            std::string why;
+            if(StartAllowed(false, why)) { fail("start allowed before everyone was ready"); return; }
+            NetLog("[NET/TEST] Lobby host sees players=" + std::to_string(expected) + names() + "; start refused while not ready");
+            mLobbyTestStage = 2; mLobbyTestAt = now; return;
+        }
+        if(mLobbyTestStage == 2 && age > 2) {
+            if(expected >= 3) {
+                Kick(uint8_t(expected));
+                NetLog("[NET/TEST] Lobby host removed player " + std::to_string(expected));
+            }
+            mLobbyTestStage = 3; mLobbyTestAt = now; return;
+        }
+        if(mLobbyTestStage == 3 && age > 3) {
+            const int remaining = expected >= 3 ? expected - 1 : expected;
+            if(ConnectedPlayers() != remaining) return;
+            bool guestsReady = true;
+            AnyLink([&](const cLuxNetLink& link) { if(link.mSession && link.mSession->Connected()) guestsReady = guestsReady && link.mSession->RemoteReady(); return false; });
+            if(!guestsReady) return;
+            // Come un giocatore: prima Pronto, poi (aggiornata la finestra) Nuova campagna.
+            if(!LocalReady()) { if(!press("OnlineReady")) fail("host ready button unavailable"); mLobbyTestAt = now; return; }
+            std::string why;
+            if(!StartAllowed(false, why) || age < 0.5f) return;
+            if(!press("OnlineNewCampaign")) { if(age > 5) fail("new campaign button unavailable"); return; }
+            NetLog("[NET/TEST] Lobby host starts the campaign players=" + std::to_string(remaining) + names());
+            mLobbyTestStage = 4; mLobbyTestAt = now; return;
+        }
+        if(mLobbyTestStage == 4 && gpBase->mpMapHandler->MapIsLoaded()) {
+            int inGame = 0;
+            AnyLink([&](const cLuxNetLink& link) { if(link.mSession && link.mSession->Connected() && link.mSession->IsWorldApplied(link.mEpoch)) ++inGame; return false; });
+            if(inGame + 1 != (expected >= 3 ? expected - 1 : expected)) return;
+            NetLog("[NET/TEST] PASS lobby host players=" + std::to_string(inGame + 1) + " map=" + gpBase->mpMapHandler->GetCurrentMap()->GetName());
+            mLobbyTestStage = 90;
+        }
+        return;
+    }
+    if(!IsClientReplica() && !mSession->Kicked()) return;
+    if(mSession->Kicked()) {
+        if(mLobbyTestStage < 90) { NetLog("[NET/TEST] PASS lobby client removed by the host; status: " + ConnectionStatus()); mLobbyTestStage = 90; }
+        return;
+    }
+    if(mLobbyTestStage == 0 && mSession->Connected() && int(Roster().size()) == expected) {
+        if(menu) menu->SetWindowActive(eLuxMainMenuWindow_Online);
+        NetLog("[NET/TEST] Lobby client id=" + std::to_string(mSession->GuestPlayerId()) + " sees" + names());
+        mLobbyTestStage = 1; mLobbyTestAt = now; return;
+    }
+    if(mLobbyTestStage == 1 && age > 1) {
+        if(!LocalReady() && !press("OnlineReady")) { fail("client ready button unavailable"); return; }
+        mLobbyTestStage = 2; return;
+    }
+    if(mLobbyTestStage == 2 && gpBase->mpMapHandler->MapIsLoaded() && mBaselineApplied && mSession->IsWorldApplied(mEpoch)) {
+        NetLog("[NET/TEST] PASS lobby client id=" + std::to_string(mSession->GuestPlayerId()) + " joined the campaign map=" + gpBase->mpMapHandler->GetCurrentMap()->GetName() + names());
+        mLobbyTestStage = 90;
+    }
 }
 void cLuxNetwork::UpdateMenuTest() {
     if(!mSmokeSeconds || !TestFlag("AMNESIA_NET_TEST_MENU") || mMenuTestStage >= 9) return;

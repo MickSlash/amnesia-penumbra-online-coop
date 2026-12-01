@@ -14,6 +14,10 @@ param(
     # degli account): l'host apre la lobby, ogni client entra dalla richiesta di
     # Steam e passa per il ponte dei messaggi. Non equivale a account Steam reali.
     [switch]$SteamFake,
+    # Lobby dal menu (AMNESIA_NET_TEST_LOBBY): tutti partono dal menu, i client
+    # premono Pronto, l'host verifica il rifiuto dell'avvio, toglie il quarto
+    # giocatore (con 3 o più) e avvia una nuova campagna per i presenti.
+    [switch]$Lobby,
     [switch]$Visual
 )
 # Prova con 2-4 istanze reali del gioco sullo stesso PC (protocollo 20):
@@ -27,7 +31,7 @@ $ErrorActionPreference = 'Stop'
 $gamePath = (Resolve-Path -LiteralPath $GameDirectory).Path
 $exePath = (Resolve-Path -LiteralPath $Executable).Path
 $repoPath = (Resolve-Path -LiteralPath "$PSScriptRoot/../..").Path
-$runPath = Join-Path $repoPath "build/multiplayer/p${Players}_$(if ($SteamFake) { 'steam' } else { $NetworkProfile })"
+$runPath = Join-Path $repoPath "build/multiplayer/p${Players}_$(if ($Lobby) { 'lobby' } elseif ($SteamFake) { 'steam' } else { $NetworkProfile })"
 if ($SteamFake -and $NetworkProfile -ne 'none') { throw 'SteamFake uses the message bridge; choose NetworkProfile none' }
 New-Item -ItemType Directory -Force -Path $runPath | Out-Null
 $runId = [DateTime]::UtcNow.ToString('yyyyMMddHHmmss') + '_' + [Guid]::NewGuid().ToString('N').Substring(0,8)
@@ -114,7 +118,7 @@ $settingsPath = Join-Path $runPath 'settings.cfg'
 $hostSettings = Join-Path $runPath 'host-settings.cfg'
 ([IO.File]::ReadAllText($settingsPath) -replace 'ShowMenu="true"', 'ShowMenu="false"') | Set-Content -LiteralPath $hostSettings -Encoding utf8
 $baseConfig = [IO.File]::ReadAllText((Join-Path $gamePath 'config/main_init.cfg'))
-$names = @('AMNESIA_NET_ROLE','AMNESIA_NET_PORT','AMNESIA_NET_ADDRESS','AMNESIA_NET_SMOKE_SECONDS','AMNESIA_NET_TEST_MOVEMENT','AMNESIA_NET_TEST_PARTY','AMNESIA_NET_PLAYERS','AMNESIA_NET_NAME','AMNESIA_NET_TEST_STEAM_FAKE','AMNESIA_NET_TEST_STEAM_JOIN','AMNESIA_NET_TEST_STEAM_FRIEND','AMNESIA_STEAM_PRESENCE')
+$names = @('AMNESIA_NET_TEST_LOBBY','AMNESIA_NET_TEST_PREDICTION','AMNESIA_NET_ROLE','AMNESIA_NET_PORT','AMNESIA_NET_ADDRESS','AMNESIA_NET_SMOKE_SECONDS','AMNESIA_NET_TEST_MOVEMENT','AMNESIA_NET_TEST_PARTY','AMNESIA_NET_PLAYERS','AMNESIA_NET_NAME','AMNESIA_NET_TEST_STEAM_FAKE','AMNESIA_NET_TEST_STEAM_JOIN','AMNESIA_NET_TEST_STEAM_FRIEND','AMNESIA_STEAM_PRESENCE')
 $saved = @{}; foreach ($name in $names) { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
 $roles = @('host') + @(1..($Players-1) | ForEach-Object { "client$_" })
 $logs = @{}; $processes = @(); $relays = @()
@@ -135,16 +139,20 @@ try {
         $logs[$role] = Join-Path ([Environment]::GetFolderPath('MyDocuments')) "Amnesia/$profile/hpl.log"
         $init = $baseConfig -replace 'MainSaveFolder\s*=\s*"[^"]*"', "MainSaveFolder = `"$profile`""
         if ($Visual) { $init = $init -replace 'GameName\s*=\s*"[^"]*"', "GameName = `"Amnesia Online QA [$role]`"" }
-        $init = $init -replace 'DefaultMainSettings(SDL2)?\s*=\s*"[^"]*"', "DefaultMainSettings`$1 = `"$(if ($role -eq 'host') { $hostSettings } else { $settingsPath })`""
-        if ($role -eq 'host') { $init = $init -replace 'File\s*=\s*"00_rainy_hall.map"', "File = `"$StartMap`"" }
+        $init = $init -replace 'DefaultMainSettings(SDL2)?\s*=\s*"[^"]*"', "DefaultMainSettings`$1 = `"$(if ($role -eq 'host' -and !$Lobby) { $hostSettings } else { $settingsPath })`""
+        if ($role -eq 'host' -and !$Lobby) { $init = $init -replace 'File\s*=\s*"00_rainy_hall.map"', "File = `"$StartMap`"" }
         $initPath = Join-Path $runPath "$role-init.cfg"
         $init | Set-Content -LiteralPath $initPath -Encoding utf8
         [Environment]::SetEnvironmentVariable('AMNESIA_NET_ROLE', $(if ($role -eq 'host') { 'host' } else { 'client' }))
         [Environment]::SetEnvironmentVariable('AMNESIA_NET_PORT', [string]$connectPort)
         [Environment]::SetEnvironmentVariable('AMNESIA_NET_ADDRESS', '127.0.0.1')
         [Environment]::SetEnvironmentVariable('AMNESIA_NET_SMOKE_SECONDS', [string]$Duration)
-        [Environment]::SetEnvironmentVariable('AMNESIA_NET_TEST_MOVEMENT', $(if ($role -ne 'host') { '1' } else { $null }))
-        [Environment]::SetEnvironmentVariable('AMNESIA_NET_TEST_PARTY', '1')
+        [Environment]::SetEnvironmentVariable('AMNESIA_NET_TEST_LOBBY', $(if ($Lobby) { '1' } else { $null }))
+        [Environment]::SetEnvironmentVariable('AMNESIA_NET_TEST_MOVEMENT', $(if ($role -ne 'host' -and !$Lobby) { '1' } else { $null }))
+        # Il movimento di prova passa dalla previsione, come quello di un giocatore:
+        # le correzioni misurate sono quelle reali.
+        [Environment]::SetEnvironmentVariable('AMNESIA_NET_TEST_PREDICTION', $(if ($role -ne 'host' -and !$Lobby) { '1' } else { $null }))
+        [Environment]::SetEnvironmentVariable('AMNESIA_NET_TEST_PARTY', $(if ($Lobby) { $null } else { '1' }))
         [Environment]::SetEnvironmentVariable('AMNESIA_NET_PLAYERS', [string]$Players)
         [Environment]::SetEnvironmentVariable('AMNESIA_NET_NAME', $(if ($role -eq 'host') { 'QAHost' } else { "QAGuest$client" }))
         [Environment]::SetEnvironmentVariable('AMNESIA_NET_TEST_STEAM_FAKE', $(if ($SteamFake) { [string]($Port + 100 + $client) } else { $null }))
@@ -168,6 +176,24 @@ try {
         $log = [IO.File]::ReadAllText($logs[$role])
         [IO.File]::WriteAllText((Join-Path $runPath "$role.log"), $log)
         if (!$log.Contains('Protocol handshake accepted') -or !$log.Contains('Smoke test finished')) { throw "$role did not finish a handshake and clean exit: $($logs[$role])" }
+        if ($Lobby) {
+            if ($log.Contains('FAIL lobby')) { throw "$role lobby failure: " + ([regex]::Match($log, 'FAIL lobby[^
+]*').Value) }
+            if ($role -eq 'host') {
+                if (!$log.Contains('start refused while not ready')) { throw 'Host did not refuse the start before everyone was ready' }
+                $match = [regex]::Match($log, 'PASS lobby host players=(\d)')
+                if (!$match.Success) { throw 'Host did not start the campaign for everyone from the lobby' }
+                Write-Output "PASS: host refused the start while not ready$(if ($Players -ge 3) { ", removed player $Players" }) and started the campaign for $($match.Groups[1].Value) players"
+            } elseif ($Players -ge 3 -and $role -eq "client$($Players-1)") {
+                if (!$log.Contains('PASS lobby client removed by the host')) { throw "$role was not removed by the host" }
+                Write-Output "PASS: $role removed from the lobby by the host and back to the menu"
+            } else {
+                $match = [regex]::Match($log, 'PASS lobby client id=(\d) joined the campaign')
+                if (!$match.Success) { throw "$role did not join the campaign from the lobby" }
+                Write-Output "PASS: $role (player $($match.Groups[1].Value)) pressed Ready and joined the campaign"
+            }
+            continue
+        }
         if ($SteamFake) {
             $marker = if ($role -eq 'host') { 'Steam lobby and relay bridge started' } else { 'Connecting to the host through Steam' }
             if (!$log.Contains($marker)) { throw "$role did not use the Steam lobby and message bridge" }
