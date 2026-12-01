@@ -293,12 +293,12 @@ void Shutdown() {
 bool Available() { return fake || (initialized && api.ready); }
 uint64_t LocalUser() { return Available() ? localUser : 0; }
 bool OverlayEnabled() { return !fake && Available() && api.overlayEnabled(api.utils); }
-bool CreateLobby() {
+bool CreateLobby(int members) {
     if(!Available()) return false;
     if(fake) { lobby = localUser; entered.push_back({lobby, localUser, true}); Log("[STEAM] QA lobby created\n"); return true; }
     if(lobby) { api.leaveLobby(api.matchmaking, lobby); lobby = 0; }
-    // Solo amici, fino a 4 giocatori (spazio per le partite a più giocatori).
-    return api.createLobby(api.matchmaking, 1, 4) != 0;
+    // Solo amici, tanti posti quanti giocatori ha scelto l'host (2..4).
+    return api.createLobby(api.matchmaking, 1, members < 2 ? 2 : members > 4 ? 4 : members) != 0;
 }
 uint64_t Lobby() { return Available() ? lobby : 0; }
 void LeaveLobby() {
@@ -373,7 +373,7 @@ void Shutdown() {}
 bool Available() { return false; }
 uint64_t LocalUser() { return 0; }
 bool OverlayEnabled() { return false; }
-bool CreateLobby() { return false; }
+bool CreateLobby(int) { return false; }
 uint64_t Lobby() { return 0; }
 void LeaveLobby() {}
 bool JoinLobby(uint64_t) { return false; }

@@ -20,6 +20,7 @@
 #include "LuxPlayer.h"
 #include "LuxNetwork.h"
 #include <cmath>
+#include <vector>
 
 #include "LuxMap.h"
 #include "LuxInventory.h"
@@ -65,6 +66,10 @@
 // Coop: set while gpBase->mpPlayer is pointed at someone other than its real
 // owner, so CoopGetSwappedOutPlayer() can hand the displaced player back.
 static cLuxPlayer *gpCoopSwappedOutPlayer = NULL;
+// Valori precedenti di gpCoopSwappedOutPlayer, uno per scambio aperto: un
+// callback annidato (Foo1 dentro un callback di P2) lo rimetteva a NULL e
+// P1 spariva per il resto del callback esterno.
+static std::vector<cLuxPlayer*> gvCoopSwapStack;
 
 //-----------------------------------------------------------------------
 
@@ -759,6 +764,7 @@ cLuxPlayer* cLuxPlayer::CoopBeginActAs(cLuxPlayer *apPlayer)
 	if(apPlayer == NULL || apPlayer == gpBase->mpPlayer) return NULL;
 
 	cLuxPlayer *pPrev = gpBase->mpPlayer;
+	gvCoopSwapStack.push_back(gpCoopSwappedOutPlayer);
 	gpCoopSwappedOutPlayer = pPrev;
 	gpBase->mpPlayer = apPlayer;
 
@@ -770,7 +776,8 @@ void cLuxPlayer::CoopEndActAs(cLuxPlayer *apPrev)
 	if(apPrev == NULL) return;
 
 	gpBase->mpPlayer = apPrev;
-	gpCoopSwappedOutPlayer = NULL;
+	if(gvCoopSwapStack.empty()) gpCoopSwappedOutPlayer = NULL;
+	else { gpCoopSwappedOutPlayer = gvCoopSwapStack.back(); gvCoopSwapStack.pop_back(); }
 }
 
 cLuxPlayer* cLuxPlayer::CoopGetSwappedOutPlayer()
@@ -791,14 +798,17 @@ bool cLuxPlayer::CheckCoopCollision(iLuxEntity *apEntity, cLuxMap *apMap, bool a
 
 	if(ImGuiDebugMenu::GetP2EnterCallbacks()==false) return false;
 
-	cLuxPlayer *pOther = IsPlayer2() ? gpBase->mpPlayer : gpBase->mpPlayer2;
-	if(pOther == NULL || pOther == this) return false;
-	if(pOther->GetCharacterBody() == NULL) return false;
-
-	if(pOther->CheckEntityCollision(apEntity, apMap) == false) return false;
-
-	if(apTriggerPlayerOut) *apTriggerPlayerOut = pOther;
-	return true;
+	// Online up to 4 players: any of the others.
+	cLuxPlayer *vAll[4]; const int lCount = CoopPlayers(vAll, 4);
+	for(int i=0; i<lCount; ++i)
+	{
+		cLuxPlayer *pOther = vAll[i];
+		if(pOther == this || pOther->GetCharacterBody() == NULL) continue;
+		if(pOther->CheckEntityCollision(apEntity, apMap) == false) continue;
+		if(apTriggerPlayerOut) *apTriggerPlayerOut = pOther;
+		return true;
+	}
+	return false;
 }
 
 //-----------------------------------------------------------------------

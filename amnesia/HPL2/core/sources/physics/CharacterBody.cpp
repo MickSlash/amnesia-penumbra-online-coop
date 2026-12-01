@@ -2332,7 +2332,7 @@ namespace hpl {
 		return mpWorld->CheckShapeWorldCollision(apPushBackVector, pShape, cMath::MatrixTranslate(avPos),
 												mpCurrentBody, false, true, 
 												apCallback, true,mlMinBodyPushStrength, 
-												mlCollideFlags, false, mpIgnoreBody);
+												mlCollideFlags, false, mpIgnoreBody, GetIgnoreBodies());
 	}
 	
 	//-----------------------------------------------------------------------

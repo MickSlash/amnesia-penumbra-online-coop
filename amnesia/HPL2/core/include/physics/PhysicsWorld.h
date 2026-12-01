@@ -256,7 +256,8 @@ namespace hpl {
 										int alMinPushStrength=0,
 										tFlag alCollideFlags = eFlagBit_All, 
 										bool abDebug=false,
-										iPhysicsBody *apSkipBody2=NULL);
+										iPhysicsBody *apSkipBody2=NULL,
+										const std::vector<iPhysicsBody*>* apSkipBodies=NULL);
 		
 		void DestroyAll();
 

@@ -1597,6 +1597,12 @@ cLuxSaveGame_SaveData::cLuxSaveGame_SaveData()
 
 //-----------------------------------------------------------------------
 
+kBeginSerializeBase(cLuxCoopPlayer_SaveData)
+kSerializeVar(mlId, eSerializeType_Int32)
+kSerializeVar(msIdentity, eSerializeType_String)
+kSerializeVar(mData, eSerializeType_Class)
+kEndSerialize()
+
 kBeginSerializeBase(cLuxSaveGame_SaveData)
 
 ////////////////////////
@@ -1619,6 +1625,7 @@ kSerializeVar(mlCoopSplitMode, eSerializeType_Int32)
 kSerializeVar(mlCoopDualMonitor, eSerializeType_Int32)
 kSerializeVar(mbHasPlayer2, eSerializeType_Bool)
 kSerializeVar(mPlayer2, eSerializeType_Class)
+kSerializeClassContainer(mvExtraPlayers, cLuxCoopPlayer_SaveData, eSerializeType_Class)
 
 ////////////////////////
 

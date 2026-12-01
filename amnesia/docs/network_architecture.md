@@ -71,7 +71,7 @@ non esegue una seconda copia di AngelScript. Gli eventi di presentazione coprono
 solo i tipi elencati: questo non implica che ogni funzione script della campagna
 abbia già una replica. Una disconnessione conserva il mondo e P2, mette la campagna in pausa e avvia il recupero. Il client riprova lo stesso endpoint con identità persistente. Un checkpoint completo e validato consente di trasferire autorità e invertire i giocatori; il nuovo host aspetta il partner.
 
-## Protocollo (versione 18)
+## Protocollo (versione 20)
 
 Questa sezione è nata con il protocollo 7; dove il codice è cambiato fa fede
 `amnesia/src/game/network/NetSession.h`, che documenta ogni versione. Le ultime:
@@ -86,6 +86,7 @@ Questa sezione è nata con il protocollo 7; dove il codice è cambiato fa fede
 | 17 | Un comando di movimento per tick logico; ogni pacchetto (`InputBatch`) ripete gli ultimi 6 comandi e l'host ne simula uno per tick (`InputQueue`), con un buffer adattivo contro il jitter e il recupero degli arretrati. | Nella 0.6.0 lo snapshot passa a 151 byte: per giocatore i rapporti della velocità massima con e senza corsa, lo stato di corsa e il flag 128 (scala a pioli o arrampicata, senza previsione). `cameraX`/`cameraZ`/`eyeHeight` non contengono più il ritardo della media della telecamera (`CameraSmoothPosNum`): il client rifà la media sui piedi mostrati. Nuova azione 8 (rotellina). |
 | 18 | Lo snapshot porta l'inclinazione (Q/E) separata (`leanMove`, `leanRoll`): il client calcola la propria con `cLuxPlayerLean` e sostituisce quella dell'host. Il salto è rieseguito dal corpo del motore insieme al movimento (spinta, gravità ridotta per `MaxJumpCount`), senza la stima verticale separata. Le azioni si legano al comando già spedito nel tick. |
 | 19 | Messaggio `LoadScreen` sul canale 0: fra due mappe l'host manda categoria, voce della citazione e immagine della propria schermata di caricamento; il client la mostra (nella propria lingua) e carica la mappa sotto di essa. L'host tiene la schermata finché il client non ha applicato il nuovo mondo, poi manda la chiusura e la dissolvenza parte su entrambi. Le luci con lo stesso nome nella stessa mappa si identificano con `nome#n`. |
+| 20 | Da 2 a 4 giocatori (vedi [four_player_architecture.md](four_player_architecture.md)). Con 3-4 giocatori l'host usa `HostTransport`: un socket, una `Session` per ospite. `Welcome` assegna l'ID 2..4; snapshot e `Life` portano da 2 a 4 giocatori con il loro ID (18 + 72 byte per giocatore, 162 a due): `players[0]` l'host, `players[1]` il destinatario, poi gli altri ospiti. `Peer` porta il nickname; nuovo messaggio `Lobby` (roster: fase, capienza, ID, pronto, collegato, ping, nickname); `Presentation::target` è l'ID del destinatario (0 = tutti); motivo di disconnessione per l'espulsione dalla lobby. |
 
 ### Inviti Steam
 

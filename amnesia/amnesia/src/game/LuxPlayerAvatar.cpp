@@ -282,7 +282,11 @@ cLuxPlayerAvatar::cLuxPlayerAvatar(cLuxPlayer *apPlayer, const cColor &aColor)
 	mfSpeed = 0;
 	mvMoveDir = cVector3f(0, 0, -1);
 
-	tString sName = mpPlayer->IsPlayer2() ? "PlayerAvatarP2" : "PlayerAvatarP1";
+	// Online fino a 4 giocatori ci sono più avatar "P2": nomi unici per
+	// texture, materiali e mesh, così nessuno condivide le risorse di un altro.
+	static int glAvatarSerial = 0;
+	tString sName = (mpPlayer->IsPlayer2() ? "PlayerAvatarP2" : "PlayerAvatarP1") + tString("_") + cString::ToString(++glAvatarSerial);
+	msResourceName = sName;
 
 	////////////////////////////////////////////
 	// Solid color texture (4x4) for the material.
@@ -402,6 +406,21 @@ cLuxPlayerAvatar::~cLuxPlayerAvatar()
 
 //-----------------------------------------------------------------------
 
+void cLuxPlayerAvatar::SetColor(const cColor &aColor)
+{
+	if(mpColorTexture==NULL || (mColor.r==aColor.r && mColor.g==aColor.g && mColor.b==aColor.b)) return;
+	mColor = aColor;
+	unsigned char vPixels[4*4*4];
+	for(int i=0; i<4*4; ++i)
+	{
+		vPixels[i*4+0] = (unsigned char)(mColor.r * 255.0f);
+		vPixels[i*4+1] = (unsigned char)(mColor.g * 255.0f);
+		vPixels[i*4+2] = (unsigned char)(mColor.b * 255.0f);
+		vPixels[i*4+3] = 255;
+	}
+	mpColorTexture->CreateFromRawData(cVector3l(4, 4, 1), ePixelFormat_RGBA, vPixels);
+}
+
 void cLuxPlayerAvatar::AbandonStaleEntities()
 {
 	// Drop the pointers. Nothing else. Do not dereference them, do not destroy
@@ -471,7 +490,7 @@ void cLuxPlayerAvatar::CreateWorldEntities(cLuxMap *apMap)
 		mpEntityWorld = pWorld;
 	}
 
-	tString sName = mpPlayer->IsPlayer2() ? "PlayerAvatarP2" : "PlayerAvatarP1";
+	tString sName = msResourceName;
 
 	for(int i=0; i<eAvatarEntity_LastEnum; ++i)
 	{
@@ -1184,7 +1203,7 @@ void cLuxPlayerAvatar::EnsureRigForModel(cWorld *apWorld)
 	//the arrangement the procedural meshes use.
 	mpRigMesh->IncUserCount();
 
-	tString sName = mpPlayer && mpPlayer->IsPlayer2() ? "CoopModelP2" : "CoopModelP1";
+	tString sName = "CoopModel_" + msResourceName;
 	mpRigEntity = apWorld->CreateMeshEntity(sName, mpRigMesh, false);
 	if(mpRigEntity==NULL)
 	{

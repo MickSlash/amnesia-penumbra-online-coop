@@ -16,7 +16,7 @@ void Shutdown();
 bool Available();
 uint64_t LocalUser();
 bool OverlayEnabled();
-bool CreateLobby();          // asincrona: l'ingresso arriva da TakeLobbyEntered
+bool CreateLobby(int members = 4);          // asincrona: l'ingresso arriva da TakeLobbyEntered
 uint64_t Lobby();
 void LeaveLobby();
 bool JoinLobby(uint64_t lobby);

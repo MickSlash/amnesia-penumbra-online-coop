@@ -197,18 +197,25 @@ void iLuxCollideCallbackContainer::CheckCollisionCallback(const tString& asName,
 		if(pCallback->mlCoopOnlyPlayer < 0 && bCoopPlayers && GetCoopOwnerPlayer() &&
 			CoopCallbackNeedsAllPlayers(apMap, pEntity))
 		{
-			// Latch each player's first entry; the last one to arrive trips it.
-			cLuxPlayer *vPlayers[2] = { gpBase->mpPlayer, gpBase->mpPlayer2 };
-			for(int i=0; i<2; ++i)
+			// Latch each player's first entry (bit = player ID - 1, stable across
+			// reconnections); the last one to arrive trips it. Online up to 4: only
+			// players in the session count, so an absent one never blocks it.
+			cLuxPlayer *vPlayers[4]; const int lPlayers = CoopPlayers(vPlayers, 4);
+			int lRequired = 0;
+			for(int i=0; i<lPlayers; ++i)
 			{
-				if(pCallback->mlCoopEnteredMask & (1<<i)) continue;
-				if(vPlayers[i]->GetCharacterBody() && vPlayers[i]->CheckEntityCollision(pEntity, apMap))
+				if(vPlayers[i]->GetCharacterBody()==NULL) continue;
+				if(gpBase->mpNetwork && gpBase->mpNetwork->PlayerAbsent(vPlayers[i])) continue;
+				const int lBit = 1 << (CoopPlayerId(vPlayers[i]) - 1);
+				lRequired |= lBit;
+				if(pCallback->mlCoopEnteredMask & lBit) continue;
+				if(vPlayers[i]->CheckEntityCollision(pEntity, apMap))
 				{
-					pCallback->mlCoopEnteredMask |= 1<<i;
+					pCallback->mlCoopEnteredMask |= lBit;
 					pTriggerPlayer = vPlayers[i];
 				}
 			}
-			bCollide = pCallback->mlCoopEnteredMask == 3;
+			bCollide = lRequired != 0 && (pCallback->mlCoopEnteredMask & lRequired) == lRequired;
 			if(bCollide == false) pTriggerPlayer = NULL;
 		}
 		else if(pCallback->mlCoopOnlyPlayer < 0)
@@ -225,13 +232,13 @@ void iLuxCollideCallbackContainer::CheckCollisionCallback(const tString& asName,
 		//both enter and leave, hit P2 going in and P1 coming out.
 		if(bCollide)
 		{
-			pCallback->mlCoopTriggerPlayer =
-				(pTriggerPlayer && pTriggerPlayer->IsPlayer2()) ? 1 : 0;
+			// Player ID - 1: 0 = P1, 1..3 = the other players (up to 4 online).
+			pCallback->mlCoopTriggerPlayer = pTriggerPlayer ? CoopPlayerId(pTriggerPlayer) - 1 : 0;
 		}
 		else if(pTriggerPlayer == NULL)
 		{
-			pTriggerPlayer = (pCallback->mlCoopTriggerPlayer == 1)
-								? gpBase->mpPlayer2 : gpBase->mpPlayer;
+			pTriggerPlayer = pCallback->mlCoopTriggerPlayer > 0 ? CoopPlayerById(pCallback->mlCoopTriggerPlayer + 1) : NULL;
+			if(pTriggerPlayer == NULL) pTriggerPlayer = gpBase->mpPlayer;
 		}
 
 		/////////////////////

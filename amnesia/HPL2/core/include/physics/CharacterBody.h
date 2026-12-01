@@ -188,6 +188,9 @@ namespace hpl {
 		 */
 		void SetIgnoreBody(iPhysicsBody *apBody){ mpIgnoreBody = apBody; }
 		iPhysicsBody* GetIgnoreBody(){ return mpIgnoreBody; }
+		//Mod (co-op fino a 4): tutti i corpi da attraversare (gli altri giocatori).
+		void SetIgnoreBodies(const std::vector<iPhysicsBody*>& avBodies){ mvIgnoreBodies = avBodies; }
+		const std::vector<iPhysicsBody*>* GetIgnoreBodies(){ return mvIgnoreBodies.empty() ? NULL : &mvIgnoreBodies; }
 
 		void SetTestCollision(bool abX);
 		bool GetTestCollision(){return mbTestCollision;}
@@ -434,6 +437,7 @@ namespace hpl {
 
 		bool mbCollideCharacter;
 		iPhysicsBody *mpIgnoreBody;
+		std::vector<iPhysicsBody*> mvIgnoreBodies;
 
 		bool mbTestCollision;
 

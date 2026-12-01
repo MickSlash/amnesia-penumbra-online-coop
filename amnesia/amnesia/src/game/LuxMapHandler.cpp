@@ -251,6 +251,18 @@ void cLuxCoopAvatarVisCallback::OnPreWorldDraw()
 
 	SetGunVisibleForCamera(gpBase->mpPlayer, pViewCam);
 	SetGunVisibleForCamera(gpBase->mpPlayer2, pViewCam);
+
+	// Online up to 4: the other guests' players (host) or avatars (client).
+	if(gpBase->mpNetwork)
+	{
+		std::vector<cLuxPlayer*> vExtra; gpBase->mpNetwork->ExtraPlayers(vExtra);
+		for(size_t i=0; i<vExtra.size(); ++i)
+		{
+			SetAvatarVisibleForCamera(vExtra[i], pViewCam);
+			SetHandsVisibleForCamera(vExtra[i], pViewCam);
+			SetGunVisibleForCamera(vExtra[i], pViewCam);
+		}
+	}
 }
 
 void cLuxCoopRenderCallback::OnPostTranslucentDraw(cRendererCallbackFunctions* apFunctions)
@@ -1601,6 +1613,22 @@ void cLuxMapHandler::UpdateCoopPlayerBlockers(float afTimeStep)
 	if(!bWant) {
 		for(int i=0;i<2;++i) if(pPlayers[i] && pPlayers[i]->GetCharacterBody()) pPlayers[i]->GetCharacterBody()->SetIgnoreBody(NULL);
 	}
+	// Online fino a 4 giocatori: ognuno attraversa tutti gli altri (il motore
+	// ne ignora uno con SetIgnoreBody, gli altri con SetIgnoreBodies) e urta
+	// ancora mondo, porte, oggetti e nemici.
+	if(online)
+	{
+		cLuxPlayer *pAll[4]; const int lCount = CoopPlayers(pAll, 4);
+		for(int i=0; i<lCount; ++i)
+		{
+			iCharacterBody *pMine = pAll[i]->GetCharacterBody();
+			if(pMine==NULL) continue;
+			std::vector<iPhysicsBody*> vOthers;
+			for(int j=0; j<lCount; ++j)
+				if(j!=i && pAll[j]->GetCharacterBody()) vOthers.push_back(pAll[j]->GetCharacterBody()->GetCurrentBody());
+			pMine->SetIgnoreBodies(vOthers);
+		}
+	}
 	if(bWant==false || (bFull==false && bBoost==false))
 	{
 		for(int i=0; i<2; ++i)
@@ -1898,9 +1926,14 @@ void cLuxMapHandler::Update(float afTimeStep)
 		mpCurrentMap->Update(afTimeStep);
 
 		// Update Player 2 if coop is active
-		if ((mbCoopActive || (gpBase->mpNetwork && gpBase->mpNetwork->OwnsRemotePlayer2())) && gpBase->mpPlayer2)
+		// Online: ogni giocatore remoto (fino a 3), una volta per tick, con il
+		// suo input applicato prima (cLuxNetwork::UpdateRemotePlayers).
+		if (gpBase->mpNetwork && gpBase->mpNetwork->GetSession().GetRole() != online::Role::Offline)
 		{
-			if(gpBase->mpNetwork) gpBase->mpNetwork->ApplyRemotePlayerInput();
+			gpBase->mpNetwork->UpdateRemotePlayers(afTimeStep);
+		}
+		else if (mbCoopActive && gpBase->mpPlayer2)
+		{
 			UpdatePlayer2(afTimeStep);
 		}
 
@@ -2002,6 +2035,11 @@ void cLuxMapHandler::Reset()
 	mpCaptureSavedCamera = NULL;
 	if (gpBase->mpPlayer) mpViewport->SetCamera(gpBase->mpPlayer->GetCamera());
 
+	// Online: anche i giocatori degli altri ospiti (vedi ForEachExtraPlayer).
+	if (gpBase->mpNetwork) gpBase->mpNetwork->ForEachExtraPlayer([&]{
+		if (mpCurrentMap) DestroyPlayer2(mpCurrentMap);
+		else { hplDelete(gpBase->mpPlayer2); gpBase->mpPlayer2 = NULL; }
+	});
 	if (gpBase->mpPlayer2 && mpCurrentMap)
 	{
 		DestroyPlayer2(mpCurrentMap);
@@ -2392,13 +2430,14 @@ void cLuxMapHandler::ChangeMap(const tString& asMapName, const tString& asStartP
 
 	gpBase->mpPlayer->SetActive(false);
 	if(gpBase->mpPlayer2) gpBase->mpPlayer2->SetActive(false);
+	if(gpBase->mpNetwork) gpBase->mpNetwork->ForEachExtraPlayer([]{ gpBase->mpPlayer2->SetActive(false); });
 }
 
 //-----------------------------------------------------------------------
 
 cLuxMap* cLuxMapHandler::LoadMap(const tString& asFileName, bool abLoadEntities)
 {
-    if(gpBase->mpNetwork) gpBase->mpNetwork->GetSession().BeginMapLoad();
+    if(gpBase->mpNetwork) gpBase->mpNetwork->BeginMapLoad();
 
 	cLuxMap *pMap = hplNew( cLuxMap, ( FileToMapName(asFileName)) );
 
@@ -2470,6 +2509,11 @@ void cLuxMapHandler::SetCurrentMap(cLuxMap* apMap, bool abRunScript, bool abFirs
 			gpBase->mpPlayer2->DestroyWorldEntities(mpCurrentMap);
 			gpBase->mpPlayer2->OnMapLeave(mpCurrentMap);
 		}
+		// Online: lo stesso per i giocatori degli altri ospiti.
+		if (gpBase->mpNetwork) gpBase->mpNetwork->ForEachExtraPlayer([&]{
+			gpBase->mpPlayer2->DestroyWorldEntities(mpCurrentMap);
+			gpBase->mpPlayer2->OnMapLeave(mpCurrentMap);
+		});
 
 		// The collision blocker bodies belong to this map's physics world and
 		// die with it -- drop the pointers before that happens.
@@ -2701,6 +2745,7 @@ void cLuxMapHandler::SetCurrentMap(cLuxMap* apMap, bool abRunScript, bool abFirs
 
 		// Destroy P2 before clearing world
 		if (gpBase->mpPlayer2) DestroyPlayer2(mpCurrentMap);
+		if (gpBase->mpNetwork) gpBase->mpNetwork->ForEachExtraPlayer([&]{ DestroyPlayer2(mpCurrentMap); });
 
 		//If no map, set NULL as world
 		mpViewport->SetWorld(NULL);
@@ -2833,6 +2878,7 @@ void cLuxMapHandler::CheckMapChange(float afTimeStep)
 	gpBase->mpEffectHandler->GetFade()->FadeInGlobal(2.0f);
 	gpBase->mpPlayer->SetActive(true);
 	if(gpBase->mpPlayer2) gpBase->mpPlayer2->SetActive(true);
+	if(gpBase->mpNetwork) gpBase->mpNetwork->ForEachExtraPlayer([]{ gpBase->mpPlayer2->SetActive(true); });
 
 	///////////////////////////////////////
 	// Write pending savegame queries

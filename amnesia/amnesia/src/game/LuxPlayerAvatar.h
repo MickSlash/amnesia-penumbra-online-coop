@@ -117,6 +117,9 @@ public:
 	void EnsureEntitiesForCurrentWorld();
 
 	const cColor& GetColor(){ return mColor; }
+	// Online fino a 4: colore del giocatore (tenue, uno per ID); ricarica la
+	// piccola texture del materiale solo se cambia.
+	void SetColor(const cColor &aColor);
 
 private:
     cVector3f mvNetworkVelocity = cVector3f(0);
@@ -222,6 +225,7 @@ private:
 	cColor mColor;
 
 	iTexture *mpColorTexture;
+	tString msResourceName;
 	cMaterial *mpMaterial;
 
 	// The wig gets its own near-black material rather than the player colour.
