@@ -4,7 +4,7 @@ param(
     [string]$Executable = "$PSScriptRoot/../../amnesia/src/game/x64/Release/Lux.exe",
     [int]$Port = 27240,
     [ValidatePattern('^[a-zA-Z0-9_-]+\.map$')][string]$StartMap = '02_entrance_hall.map',
-    [ValidateRange(30,600)][int]$Duration = 70,
+    [ValidateRange(30,900)][int]$Duration = 70,
     # Condizioni di rete fra ogni client e l'host, con un relay UDP per client
     # (solo il traffico della prova): none (diretto), lan, rtt20, rtt50, rtt100,
     # rtt150, rtt200, loss1, loss3, loss5, jitter, asymmetric (client 1: RTT 20 ms,
@@ -18,6 +18,12 @@ param(
     # premono Pronto, l'host verifica il rifiuto dell'avvio, toglie il quarto
     # giocatore (con 3 o più) e avvia una nuova campagna per i presenti.
     [switch]$Lobby,
+    # Dopo la prova party: salvataggio/caricamento con lo stato di ogni ospite,
+    # cambio di livello, morte condivisa e rinascita (AMNESIA_NET_TEST_PARTY_CAMPAIGN).
+    [switch]$Campaign,
+    # Dopo la prova party: le 33 mappe della campagna, una dopo l'altra, con
+    # mondo applicato e punto di comparsa valido per tutti (AMNESIA_NET_TEST_PARTY_MAPS).
+    [switch]$Maps,
     [switch]$Visual
 )
 # Prova con 2-4 istanze reali del gioco sullo stesso PC (protocollo 20):
@@ -31,7 +37,7 @@ $ErrorActionPreference = 'Stop'
 $gamePath = (Resolve-Path -LiteralPath $GameDirectory).Path
 $exePath = (Resolve-Path -LiteralPath $Executable).Path
 $repoPath = (Resolve-Path -LiteralPath "$PSScriptRoot/../..").Path
-$runPath = Join-Path $repoPath "build/multiplayer/p${Players}_$(if ($Lobby) { 'lobby' } elseif ($SteamFake) { 'steam' } else { $NetworkProfile })"
+$runPath = Join-Path $repoPath "build/multiplayer/p${Players}_$(if ($Lobby) { 'lobby' } elseif ($Maps) { 'maps' } elseif ($Campaign) { 'campaign' } elseif ($SteamFake) { 'steam' } else { $NetworkProfile })"
 if ($SteamFake -and $NetworkProfile -ne 'none') { throw 'SteamFake uses the message bridge; choose NetworkProfile none' }
 New-Item -ItemType Directory -Force -Path $runPath | Out-Null
 $runId = [DateTime]::UtcNow.ToString('yyyyMMddHHmmss') + '_' + [Guid]::NewGuid().ToString('N').Substring(0,8)
@@ -118,7 +124,7 @@ $settingsPath = Join-Path $runPath 'settings.cfg'
 $hostSettings = Join-Path $runPath 'host-settings.cfg'
 ([IO.File]::ReadAllText($settingsPath) -replace 'ShowMenu="true"', 'ShowMenu="false"') | Set-Content -LiteralPath $hostSettings -Encoding utf8
 $baseConfig = [IO.File]::ReadAllText((Join-Path $gamePath 'config/main_init.cfg'))
-$names = @('AMNESIA_NET_TEST_LOBBY','AMNESIA_NET_TEST_PREDICTION','AMNESIA_NET_ROLE','AMNESIA_NET_PORT','AMNESIA_NET_ADDRESS','AMNESIA_NET_SMOKE_SECONDS','AMNESIA_NET_TEST_MOVEMENT','AMNESIA_NET_TEST_PARTY','AMNESIA_NET_PLAYERS','AMNESIA_NET_NAME','AMNESIA_NET_TEST_STEAM_FAKE','AMNESIA_NET_TEST_STEAM_JOIN','AMNESIA_NET_TEST_STEAM_FRIEND','AMNESIA_STEAM_PRESENCE')
+$names = @('AMNESIA_NET_TEST_PARTY_CAMPAIGN','AMNESIA_NET_TEST_PARTY_MAPS','AMNESIA_NET_TEST_LOBBY','AMNESIA_NET_TEST_PREDICTION','AMNESIA_NET_ROLE','AMNESIA_NET_PORT','AMNESIA_NET_ADDRESS','AMNESIA_NET_SMOKE_SECONDS','AMNESIA_NET_TEST_MOVEMENT','AMNESIA_NET_TEST_PARTY','AMNESIA_NET_PLAYERS','AMNESIA_NET_NAME','AMNESIA_NET_TEST_STEAM_FAKE','AMNESIA_NET_TEST_STEAM_JOIN','AMNESIA_NET_TEST_STEAM_FRIEND','AMNESIA_STEAM_PRESENCE')
 $saved = @{}; foreach ($name in $names) { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
 $roles = @('host') + @(1..($Players-1) | ForEach-Object { "client$_" })
 $logs = @{}; $processes = @(); $relays = @()
@@ -148,6 +154,8 @@ try {
         [Environment]::SetEnvironmentVariable('AMNESIA_NET_ADDRESS', '127.0.0.1')
         [Environment]::SetEnvironmentVariable('AMNESIA_NET_SMOKE_SECONDS', [string]$Duration)
         [Environment]::SetEnvironmentVariable('AMNESIA_NET_TEST_LOBBY', $(if ($Lobby) { '1' } else { $null }))
+        [Environment]::SetEnvironmentVariable('AMNESIA_NET_TEST_PARTY_CAMPAIGN', $(if ($Campaign -and $role -eq 'host') { '1' } else { $null }))
+        [Environment]::SetEnvironmentVariable('AMNESIA_NET_TEST_PARTY_MAPS', $(if ($Maps -and $role -eq 'host') { '1' } else { $null }))
         [Environment]::SetEnvironmentVariable('AMNESIA_NET_TEST_MOVEMENT', $(if ($role -ne 'host' -and !$Lobby) { '1' } else { $null }))
         # Il movimento di prova passa dalla previsione, come quello di un giocatore:
         # le correzioni misurate sono quelle reali.
@@ -206,6 +214,20 @@ try {
             Write-Output "PASS: enemy targets every player"
             if (!$log.Contains('PASS party every guest picked up its own item') -or $log.Contains('FAIL party item')) { throw 'Not every guest picked up its own item' }
             Write-Output "PASS: every guest picked up its own item (interaction routed to the right player)"
+            if ($log.Contains('FAIL party campaign')) { throw ('Party campaign: ' + [regex]::Match($log, 'FAIL party campaign[^
+]*').Value) }
+            if ($Campaign) {
+                foreach ($marker in @('PASS party save/load kept every guest''s own state','PASS party level change with every guest','PASS party shared death and revival for every player')) {
+                    if (!$log.Contains($marker)) { throw "Missing: $marker" }
+                }
+                Write-Output 'PASS: save/load kept every guest''s state; level change and shared death/revival with every player'
+            }
+            if ($Maps) {
+                $done = [regex]::Matches($log, 'Party map (\d+)/33 (\S+) players=\d+ seconds=([0-9.]+)')
+                foreach ($m in $done) { Write-Output ("MAP: " + $m.Groups[1].Value + "/33 " + $m.Groups[2].Value + " " + ([double]::Parse($m.Groups[3].Value, $culture)).ToString('0.0', $culture) + ' s') }
+                if (!$log.Contains('PASS party loaded every campaign map')) { throw "Only $($done.Count) of 33 campaign maps loaded for every player" }
+                Write-Output 'PASS: all 33 campaign maps loaded with every player in the world'
+            }
             $perf = [regex]::Matches($log, 'Replication role=host average_us=(\d+) max_us=(\d+)') | Select-Object -Skip 1
             if ($perf.Count) { Write-Output ("METRIC: host replication average_us=" + [int](($perf | ForEach-Object { [int]$_.Groups[1].Value } | Measure-Object -Average).Average) + " max_us=" + (($perf | ForEach-Object { [int]$_.Groups[2].Value } | Measure-Object -Maximum).Maximum)) }
         } else {

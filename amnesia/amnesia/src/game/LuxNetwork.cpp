@@ -699,6 +699,7 @@ void cLuxNetwork::UpdatePartyTest(cLuxMap* map) {
         for(const auto& done : mPartyItemDone) all = all && done.second;
         if(all) { mPartyItemsPassed = true; NetLog("[NET/TEST] PASS party every guest picked up its own item"); }
     }
+    UpdatePartyCampaign(map, expected);
 }
 void cLuxNetwork::UpdateIdentityKeys() {
     if(mSession->GetRole() == online::Role::Offline || !gpBase->mpMapHandler->GetCurrentMap()) return;
@@ -849,6 +850,11 @@ void cLuxNetwork::SaveExtraPlayers(cContainerVec<cLuxCoopPlayer_SaveData>& out) 
         entry.mlId = int(online::HostPlayerId + 1 + i);
         entry.msIdentity = link.mSession ? std::to_string(link.mSession->ExpectedIdentity()) : "0";
         entry.mData.FromPlayer(link.mLinkPlayer);
+        // cLuxPlayer_SaveData possiede mpStateData (l'azione in corso, come una
+        // leva tenuta) e lo libera nel distruttore: le copie del contenitore lo
+        // libererebbero due volte. Gli ospiti oltre P2 ripartono in stato normale.
+        if(entry.mData.mpStateData) { hplDelete(entry.mData.mpStateData); entry.mData.mpStateData = NULL; }
+        entry.mData.mlState = eLuxPlayerState_Normal;
         out.Add(entry);
     }
     // Chi non è rientrato dall'ultimo caricamento conserva il suo stato.
@@ -859,6 +865,8 @@ void cLuxNetwork::LoadExtraPlayers(cContainerVec<cLuxCoopPlayer_SaveData>& saved
     cContainerVecIterator<cLuxCoopPlayer_SaveData> it = saved.GetIterator();
     while(it.HasNext()) {
         cLuxCoopPlayer_SaveData& entry = it.Next();
+        // Vedi SaveExtraPlayers: niente stato posseduto, così le copie sono sicure.
+        if(entry.mData.mpStateData) { hplDelete(entry.mData.mpStateData); entry.mData.mpStateData = NULL; entry.mData.mlState = eLuxPlayerState_Normal; }
         PendingPlayerSave pending; pending.id = entry.mlId;
         pending.identity = std::strtoull(entry.msIdentity.c_str(), NULL, 10);
         pending.data = std::make_shared<cLuxCoopPlayer_SaveData>(entry);
@@ -886,6 +894,118 @@ void cLuxNetwork::ApplyPendingPlayerSave(cLuxMap* map) {
     NetLog("[NET/SAVE] Restored saved state of player " + std::to_string(match->id) + " to player " + std::to_string(BoundPlayerId()) +
         (identity && match->identity == identity ? " (same PC)" : " (same slot)"));
     mPendingPlayerSaves.erase(match);
+}
+// Tutti gli ospiti attesi collegati, con il mondo della mappa attuale applicato
+// e un corpo vicino all'host (punto di comparsa valido, nessuna caduta).
+bool cLuxNetwork::PartyEveryoneInWorld(int expected, std::string* detail) {
+    if(!gpBase->mpPlayer->GetCharacterBody()) return false;
+    const cVector3f host = gpBase->mpPlayer->GetCharacterBody()->GetFeetPosition();
+    int ready = 0; float farthest = 0;
+    EachLink([&](cLuxNetLink& link, uint8_t) {
+        cLuxPlayer* player = &link == static_cast<cLuxNetLink*>(this) ? gpBase->mpPlayer2 : link.mLinkPlayer;
+        if(!link.mSession || !link.mSession->Connected() || !link.mSession->IsWorldApplied(link.mEpoch) || !player || !player->GetCharacterBody()) return;
+        const float distance = (player->GetCharacterBody()->GetFeetPosition() - host).Length();
+        farthest = std::max(farthest, distance);
+        if(distance < 12) ++ready;
+    });
+    if(detail) *detail = "guests_in_world=" + std::to_string(ready) + " farthest_from_host_m=" + std::to_string(farthest);
+    return ready == expected - 1;
+}
+void cLuxNetwork::UpdatePartyCampaign(cLuxMap* map, int expected) {
+    const bool campaign = TestFlag("AMNESIA_NET_TEST_PARTY_CAMPAIGN"), maps = TestFlag("AMNESIA_NET_TEST_PARTY_MAPS");
+    if((!campaign && !maps) || !mPartyTargetsDone || mPartyStage >= 90) return;
+    const auto now = std::chrono::steady_clock::now();
+    if(!mPartyStageAt.time_since_epoch().count()) mPartyStageAt = now;
+    const float age = std::chrono::duration<float>(now - mPartyStageAt).count();
+    auto next = [&](unsigned stage) { mPartyStage = stage; mPartyStageAt = now; };
+    auto fail = [&](const std::string& why) { NetLog("[NET/TEST] FAIL party campaign " + why); mPartyStage = 99; };
+    auto guestPlayer = [&](cLuxNetLink& link) { return &link == static_cast<cLuxNetLink*>(this) ? gpBase->mpPlayer2 : link.mLinkPlayer; };
+    if(mPartyStage == 0) {
+        if(age < 4 || (!mPartyItemsPassed && age < 25)) return;
+        next(maps ? 50 : 1); mPartyMapsStart = now; return;
+    }
+    // --- Campagna: salvataggio e caricamento con lo stato di ogni ospite.
+    if(mPartyStage == 1) {
+        EachLink([&](cLuxNetLink& link, uint8_t id) {
+            cLuxPlayer* player = guestPlayer(link);
+            if(!player || !link.mSession || !link.mSession->Connected()) return;
+            player->SetTinderboxes(10 + id); player->SetHealth(50.0f + id);
+            mPartySaved[id] = {10 + id, 50.0f + id};
+        });
+        const bool loaded = gpBase->mpSaveHandler->AutoSave() && gpBase->mpSaveHandler->AutoLoad(false);
+        NetLog(std::string("[NET/TEST] Party save/load requested ") + (loaded ? "loaded=1" : "loaded=0"));
+        if(!loaded) { fail("save/load"); return; }
+        next(2); return;
+    }
+    if(mPartyStage == 2) {
+        if(!PartyEveryoneInWorld(expected)) { if(age > 60) fail("guests did not return after the load"); return; }
+        bool all = true; std::string detail;
+        EachLink([&](cLuxNetLink& link, uint8_t id) {
+            if(!mPartySaved.count(id)) return;
+            cLuxPlayer* player = guestPlayer(link);
+            const bool ok = player && player->GetTinderboxes() == mPartySaved[id].first && std::fabs(player->GetHealth() - mPartySaved[id].second) < 0.5f;
+            all = all && ok;
+            detail += " id" + std::to_string(id) + (ok ? "=kept" : "=lost") + "(tinderboxes=" + std::to_string(player ? player->GetTinderboxes() : -1) + ")";
+        });
+        NetLog(std::string("[NET/TEST] ") + (all ? "PASS" : "FAIL") + " party save/load kept every guest's own state" + detail);
+        if(!all) { mPartyStage = 99; return; }
+        gpBase->mpMapHandler->ChangeMap("01_old_archives.map", "PlayerStartArea_1", "", "");
+        NetLog("[NET/TEST] Party level change requested");
+        next(3); return;
+    }
+    if(mPartyStage == 3) {
+        std::string detail;
+        if(gpBase->mpMapHandler->GetCurrentMap() && gpBase->mpMapHandler->GetCurrentMap()->GetName() == "01_old_archives" && PartyEveryoneInWorld(expected, &detail)) {
+            NetLog("[NET/TEST] PASS party level change with every guest " + detail);
+            next(4);
+        } else if(age > 90) fail("level change " + detail);
+        return;
+    }
+    if(mPartyStage == 4 && age > 3) {
+        // Muore l'ultimo ospite: con la morte condivisa muoiono tutti e
+        // rinascono insieme al checkpoint.
+        cLuxPlayer* victim = NULL;
+        EachLink([&](cLuxNetLink& link, uint8_t) { if(link.mSession && link.mSession->Connected() && guestPlayer(link)) victim = guestPlayer(link); });
+        if(!victim) { fail("no guest to kill"); return; }
+        victim->SetHealth(0);
+        bool allDead = gpBase->mpPlayer->IsDead();
+        EachLink([&](cLuxNetLink& link, uint8_t) { cLuxPlayer* player = guestPlayer(link); if(player && link.mSession && link.mSession->Connected()) allDead = allDead && player->IsDead(); });
+        NetLog(std::string("[NET/TEST] Party death of player ") + std::to_string(CoopPlayerId(victim)) + " every_player_dead=" + (allDead ? "1" : "0"));
+        if(!allDead) { fail("shared death did not reach every player"); return; }
+        next(5); return;
+    }
+    if(mPartyStage == 5) {
+        bool allAlive = !gpBase->mpPlayer->IsDead();
+        EachLink([&](cLuxNetLink& link, uint8_t) { cLuxPlayer* player = guestPlayer(link); if(player && link.mSession && link.mSession->Connected()) allAlive = allAlive && !player->IsDead(); });
+        if(allAlive && PartyEveryoneInWorld(expected)) { NetLog("[NET/TEST] PASS party shared death and revival for every player"); mPartyStage = 90; }
+        else if(age > 40) fail("players did not revive together");
+        return;
+    }
+    // --- Mappe: tutta la campagna, una dopo l'altra.
+    static const char* campaignMaps[] = {"00_rainy_hall","01_old_archives","02_entrance_hall","03_archives","04_wine_cellar_lab","05_wine_cellar",
+        "06_distillery","07_archives_cellar","08_cellar_maze","09_back_hall","10_daniels_room","11_study","12_storage","13_machine_room","14_elevator",
+        "15_prison_north","15_prison_south","16_cistern_entrance","17_control_room","18_cistern","19_morgue","20_sewer","21_torture_nave",
+        "22_torture_chancel","23_torture_transept","24_torture_choir_east","24_torture_choir_west","25_cell_tunnels","26_torture_nave_redux",
+        "26_zimmerman_vision","27_torture_chancel_redux","28_inner_sanctum","29_orb_chamber"};
+    const size_t mapCount = sizeof(campaignMaps) / sizeof(campaignMaps[0]);
+    if(mPartyStage == 50) {
+        if(mPartyMapIndex >= mapCount) {
+            NetLog("[NET/TEST] PASS party loaded every campaign map maps=" + std::to_string(mapCount) + " players=" + std::to_string(expected) +
+                " seconds=" + std::to_string(int(std::chrono::duration<float>(now - mPartyMapsStart).count())));
+            mPartyStage = 90; return;
+        }
+        gpBase->mpMapHandler->ChangeMap(std::string(campaignMaps[mPartyMapIndex]) + ".map", "", "", "");
+        next(51); return;
+    }
+    if(mPartyStage == 51) {
+        std::string detail;
+        cLuxMap* current = gpBase->mpMapHandler->GetCurrentMap();
+        if(current && current->GetName() == campaignMaps[mPartyMapIndex] && age > 2 && PartyEveryoneInWorld(expected, &detail)) {
+            NetLog("[NET/TEST] Party map " + std::to_string(mPartyMapIndex + 1) + "/" + std::to_string(mapCount) + " " + campaignMaps[mPartyMapIndex] +
+                " players=" + std::to_string(expected) + " seconds=" + std::to_string(age) + " " + detail);
+            ++mPartyMapIndex; next(50);
+        } else if(age > 120) fail("map " + std::string(campaignMaps[mPartyMapIndex]) + " " + detail);
+    }
 }
 void cLuxNetwork::SetCapacity(int players) {
     players = std::max(2, std::min(int(online::MaxPlayers), players));

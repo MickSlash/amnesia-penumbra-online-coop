@@ -261,6 +261,14 @@ private:
     // Raccolta: un acciarino davanti a ogni ospite, preso con i suoi comandi.
     std::map<uint8_t, int> mPartyItemStart; std::map<uint8_t, bool> mPartyItemDone;
     bool mPartyItemsSpawned = false, mPartyItemsPassed = false;
+    // AMNESIA_NET_TEST_PARTY_CAMPAIGN: salvataggio/caricamento, cambio di
+    // livello e morte condivisa con 3-4 giocatori. AMNESIA_NET_TEST_PARTY_MAPS:
+    // le 33 mappe della campagna in sequenza.
+    unsigned mPartyStage = 0; size_t mPartyMapIndex = 0;
+    std::chrono::steady_clock::time_point mPartyStageAt, mPartyMapsStart;
+    std::map<uint8_t, std::pair<int, float>> mPartySaved;
+    void UpdatePartyCampaign(cLuxMap* map, int expected);
+    bool PartyEveryoneInWorld(int expected, std::string* detail = NULL);
     std::map<uint8_t, cVector3f> mPartyAvatarStart;
     std::map<uint8_t, bool> mPartyAvatarMoved;
     uint16_t mSmokeSeconds = 0;
