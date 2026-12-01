@@ -178,8 +178,9 @@ void cLuxArea_Sticky::AttachBody(iPhysicsBody *apBody)
 	//the socket permanently weightless.
 	//Must stay ABOVE that snapshot: releasing every holder first is what makes
 	//the recorded mass and gravity the body's true originals.
-	cLuxPlayer *vPlayers[2] = { gpBase->mpPlayer, gpBase->mpPlayer2 };
-	for(int i=0; i<2; ++i)
+	// Online up to 4 players.
+	cLuxPlayer *vPlayers[4]; const int lPlayers = CoopPlayers(vPlayers, 4);
+	for(int i=0; i<lPlayers; ++i)
 	{
 		if(vPlayers[i] == NULL) continue;
 		vPlayers[i]->GetCurrentStateData()->OnAttachBodyToStickyArea(apBody);

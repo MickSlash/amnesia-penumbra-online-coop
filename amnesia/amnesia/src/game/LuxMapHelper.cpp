@@ -310,11 +310,12 @@ bool cLuxMapHelper::ShapeDamage(iCollideShape *apShape, const cMatrixf& a_mtxTra
 			// Coop: BOTH players' bodies count as "the player" — without this,
 			// P2 fell into the enemy branch and enemy attacks (checkPlayer=true,
 			// checkEnemies=false) skipped P2 entirely, making them invulnerable.
-			bool bIsPlayerBody = (pBody == gpBase->mpPlayer->GetCharacterBody()->GetCurrentBody());
-			if(gpBase->mpPlayer2 && gpBase->mpPlayer2->GetCharacterBody() &&
-				pBody == gpBase->mpPlayer2->GetCharacterBody()->GetCurrentBody())
+			// Online up to 4 players: every player's body.
+			bool bIsPlayerBody = false;
 			{
-				bIsPlayerBody = true;
+				cLuxPlayer *vAll[4]; const int lCount = CoopPlayers(vAll, 4);
+				for(int i=0; i<lCount; ++i)
+					if(vAll[i]->GetCharacterBody() && pBody == vAll[i]->GetCharacterBody()->GetCurrentBody()) bIsPlayerBody = true;
 			}
 
 			if(bIsPlayerBody)
@@ -446,11 +447,18 @@ bool cLuxMapHelper::ShapeDamage(iCollideShape *apShape, const cMatrixf& a_mtxTra
 		}
 		// Coop: damage is individual — whichever player the shape overlaps gets
 		// hurt (both, if both are inside the swing).
-		else if(gpBase->mpPlayer2 && gpBase->mpPlayer2->GetCharacterBody() &&
-				pBody == gpBase->mpPlayer2->GetCharacterBody()->GetCurrentBody())
+		else
 		{
-			gpBase->mpPlayer2->GiveDamage(fDamage,alStrength, aDamageType, true, abLethalForPlayer);
-			if(apHitPlayer) *apHitPlayer = true;
+			// Online up to 4 players: whoever the shape overlaps.
+			cLuxPlayer *vAll[4]; const int lCount = CoopPlayers(vAll, 4);
+			for(int i=0; i<lCount; ++i)
+			{
+				if(vAll[i] == gpBase->mpPlayer || vAll[i]->GetCharacterBody()==NULL) continue;
+				if(pBody != vAll[i]->GetCharacterBody()->GetCurrentBody()) continue;
+				vAll[i]->GiveDamage(fDamage,alStrength, aDamageType, true, abLethalForPlayer);
+				if(apHitPlayer) *apHitPlayer = true;
+				break;
+			}
 		}
 
 		

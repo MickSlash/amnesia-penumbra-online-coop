@@ -226,15 +226,16 @@ void iLuxEntity::UpdatePlayerLookAt(float afTimeStep)
 	// NEITHER is looking. A one-shot story beat can therefore never double-fire
 	// because both players happened to glance at the same thing, and
 	// mbLookAtCallbackRemove keeps clearing it exactly as before.
-	cLuxPlayer *vLookPlayers[2] = { gpBase->mpPlayer, gpBase->mpPlayer2 };
+	// Online up to 4 players: P1 first, then the others.
+	cLuxPlayer *vLookPlayers[4]; const int lLookPlayers = CoopPlayers(vLookPlayers, 4);
 	cLuxPlayer *pLookingPlayer = NULL;
 
 	bool bLookingAt=false;
-	for(int lLookPass=0; lLookPass<2 && bLookingAt==false; ++lLookPass)
+	for(int lLookPass=0; lLookPass<lLookPlayers && bLookingAt==false; ++lLookPass)
 	{
 		cLuxPlayer *pLookPlayer = vLookPlayers[lLookPass];
 		if(pLookPlayer == NULL) continue;
-		if(lLookPass == 1 && ImGuiDebugMenu::GetP2LookAtCallbacks()==false) continue;
+		if(lLookPass >= 1 && ImGuiDebugMenu::GetP2LookAtCallbacks()==false) continue;
 
 		cCamera *pCamera = pLookPlayer->GetCamera();
 		cFrustum *pFrustum = pCamera->GetFrustum();
@@ -326,7 +327,12 @@ void iLuxEntity::UpdatePlayerLookAt(float afTimeStep)
 		// mpPlayer2, so anything else is a stale pointer: drop it rather than
 		// hand freed memory to the script.
 		cLuxPlayer *pLeavePlayer = mpCoopLookAtPlayer;
-		if(pLeavePlayer != gpBase->mpPlayer && pLeavePlayer != gpBase->mpPlayer2) pLeavePlayer = NULL;
+		// Online up to 4: any live player of the session.
+		{
+			cLuxPlayer *vLive[4]; const int lLive = CoopPlayers(vLive, 4); bool bLive = false;
+			for(int i=0; i<lLive; ++i) if(vLive[i] == pLeavePlayer) bLive = true;
+			if(bLive==false) pLeavePlayer = NULL;
+		}
 
 		cLuxPlayer *pPrevActing = cLuxPlayer::CoopBeginActAs(pLeavePlayer);
 		mpMap->RunScript(msLookAtCallback + "(\""+msName+"\", -1)" );	

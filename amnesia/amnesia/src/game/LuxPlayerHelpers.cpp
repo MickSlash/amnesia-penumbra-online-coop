@@ -2857,9 +2857,13 @@ void cLuxPlayerDeath::Start()
 	// -- a player killed by actual damage flashed in GiveDamage), same state
 	// reset, and the fall/fade/hint/white-flash are mirrored onto their camera
 	// and hud set in Update()/OnDraw() below.
-	cLuxPlayer *pP2Shared = gpBase->mpPlayer2;
-    if((gpBase->mpMapHandler->GetCoopMode() || (gpBase->mpNetwork && gpBase->mpNetwork->HasNetworkPlayers())) && pP2Shared)
+	// Online up to 4: every other player goes down with us.
+	cLuxPlayer *vShared[4]; const int lShared = CoopPlayers(vShared, 4);
+    if(gpBase->mpMapHandler->GetCoopMode() || (gpBase->mpNetwork && gpBase->mpNetwork->HasNetworkPlayers()))
+	for(int lVictim=0; lVictim<lShared; ++lVictim)
 	{
+		cLuxPlayer *pP2Shared = vShared[lVictim];
+		if(pP2Shared == mpPlayer) continue;
 		if(pP2Shared->IsDead()==false)
 		{
 			pP2Shared->SetHealth(0);
@@ -2950,12 +2954,14 @@ void cLuxPlayerDeath::Update(float afTimeStep)
 	// sequence (see Start()), so the co-victim's CAMERA gets the same fall --
 	// same height drop, same roll. Their alphas need no mirror: OnDraw paints
 	// the fade and hint onto both hud sets from the one set of values.
-	cLuxPlayer *pCoopVictim = NULL;
-    if((gpBase->mpMapHandler->GetCoopMode() || (gpBase->mpNetwork && gpBase->mpNetwork->HasNetworkPlayers())) && gpBase->mpPlayer2 &&
-		gpBase->mpPlayer2 != mpPlayer && gpBase->mpPlayer2->GetCharacterBody())
+	// Online up to 4: every other player is a co-victim.
+	cLuxPlayer *vVictims[4]; int lVictims = 0;
+    if(gpBase->mpMapHandler->GetCoopMode() || (gpBase->mpNetwork && gpBase->mpNetwork->HasNetworkPlayers()))
 	{
-		pCoopVictim = gpBase->mpPlayer2;
+		cLuxPlayer *vAll[4]; const int lAll = CoopPlayers(vAll, 4);
+		for(int i=0; i<lAll; ++i) if(vAll[i] != mpPlayer && vAll[i]->GetCharacterBody()) vVictims[lVictims++] = vAll[i];
 	}
+	cLuxPlayer *pCoopVictim = lVictims ? vVictims[0] : NULL;
 
 	//////////////////////
 	// Height add
@@ -2969,7 +2975,7 @@ void cLuxPlayerDeath::Update(float afTimeStep)
 				mfHeightAdd = mfMinHeightAdd;
 			}
 			mpPlayer->SetHeadPosAdd(eLuxHeadPosAdd_Death, cVector3f(0,mfHeightAdd,0));
-			if(pCoopVictim) pCoopVictim->SetHeadPosAdd(eLuxHeadPosAdd_Death, cVector3f(0,mfHeightAdd,0));
+			for(int i=0; i<lVictims; ++i) vVictims[i]->SetHeadPosAdd(eLuxHeadPosAdd_Death, cVector3f(0,mfHeightAdd,0));
 			mlState = 1;
 		}
 
@@ -2979,7 +2985,7 @@ void cLuxPlayerDeath::Update(float afTimeStep)
 		if(mfRoll > cMath::ToRad(65.0f)) mfRoll = cMath::ToRad(65.0f);
 
 		mpPlayer->FadeRollTo(mfRoll, 10,10);
-		if(pCoopVictim) pCoopVictim->FadeRollTo(mfRoll, 10,10);
+		for(int i=0; i<lVictims; ++i) vVictims[i]->FadeRollTo(mfRoll, 10,10);
 	}
 	//////////////////////
 	// Fade Out
@@ -3285,9 +3291,13 @@ void cLuxPlayerDeath::ResetGame()
 	/////////////////////////////////////
 	// Coop: revive and reset Player 2 too — both players restart together.
 	// (The checkpoint load below places both at the checkpoint start pos.)
-	cLuxPlayer *pP2 = gpBase->mpPlayer2;
-    if((gpBase->mpMapHandler->GetCoopMode() || (gpBase->mpNetwork && gpBase->mpNetwork->HasNetworkPlayers())) && pP2 && pP2->GetCharacterBody())
+	// Online up to 4: every other player.
+	cLuxPlayer *vRevive[4]; const int lRevive = CoopPlayers(vRevive, 4);
+    if(gpBase->mpMapHandler->GetCoopMode() || (gpBase->mpNetwork && gpBase->mpNetwork->HasNetworkPlayers()))
+	for(int lOther=0; lOther<lRevive; ++lOther)
 	{
+		cLuxPlayer *pP2 = vRevive[lOther];
+		if(pP2 == mpPlayer || pP2->GetCharacterBody()==NULL) continue;
 		pP2->SetRoll(0);
 		pP2->GetCamera()->SetRoll(0);
 		pP2->GetCamera()->SetPitch(0);

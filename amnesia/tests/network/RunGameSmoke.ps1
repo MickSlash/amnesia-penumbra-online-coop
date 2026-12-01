@@ -46,6 +46,7 @@ $settingsPath = Join-Path $runPath 'settings.cfg'
 <Engine LimitFPS="true" />
 <Screen Width="640" Height="480" Display="0" FullScreen="false" Vsync="false" />
 <Physics PhysicsAccuracy="2" UpdatesPerSec="60" />
+<Sound Volume="0" />
 '@ | Set-Content -LiteralPath $settingsPath -Encoding utf8
 $baseConfig = [IO.File]::ReadAllText((Join-Path $gamePath 'config/main_init.cfg'))
 $profiles = @{}

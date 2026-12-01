@@ -1,5 +1,43 @@
 # Installare e giocare ad Amnesia Online Co-op
 
+## Novità della 0.7.0 (protocollo 20): da 2 a 4 giocatori
+
+**Tutti i PC devono avere la 0.7.0**: una 0.6.x viene rifiutata al
+collegamento.
+
+- **Lobby** (menu *Co-op online*): scrivi il **Nickname**, scegli quanti
+  **Giocatori** (2, 3 o 4) e premi **Ospita**; gli altri inseriscono l'IP
+  dell'host e premono **Connetti**. I quattro posti mostrano ruolo, nickname,
+  PRONTO/NON PRONTO e ping nel colore del giocatore. Ognuno preme **Pronto**;
+  quando tutti i presenti sono pronti l'host avvia **Nuova campagna** o
+  **Continua salvataggio**. Non serve riempire tutti i posti. L'host può
+  togliere un giocatore con **Rimuovi**. La porta UDP è una sola (27020) per
+  tutti gli ospiti.
+- **Chi è chi**: colori tenui (host beige/oro, giocatore 2 blu, 3 verde, 4
+  bordeaux) sugli avatar e nei nomi. Il nickname compare sopra un compagno
+  solo se lo si vede (mai attraverso muri o porte chiuse). Modalità in
+  `main_settings.cfg`, sezione `Online`, voce `Nameplates`: 0 nascosto,
+  1 sempre se in vista, **2 solo guardandolo da vicino (predefinito)**, 3
+  entro 8 metri.
+- **Tasti**: F6 (tenuto) elenco dei compagni con ruolo, vivo/morto,
+  collegato e ping; F7 statistiche di rete; F9 segna un bug: una riga
+  `[NET/BUGMARK]` nel log (mappa, posizione, stato, compagni, entità vicine)
+  e uno screenshot `bugmark_*.png` nella cartella del log. Si cambiano con
+  `RosterKey`, `OverlayKey`, `BugKey` (F6, F7, F9, F10, F11).
+- **Regole a 3-4 giocatori**: come a due. Inventario condiviso, salute,
+  sanità, lanterna e olio personali; morte condivisa (se uno muore, tutti
+  ricominciano dal checkpoint); i mostri scelgono fra tutti i giocatori vivi;
+  i passaggi che si chiudono alle spalle aspettano tutti. Un giocatore
+  scollegato da più di 45 secondi non ferma più gli altri: il suo personaggio
+  resta fermo e, quando rientra dallo stesso PC, riprende posto e stato
+  (anche dai salvataggi). La migrazione dell'host funziona solo a due.
+- **Inviti Steam**: con *Mostra Amnesia su Steam*, **Ospita** apre una lobby
+  di Steam con tanti posti quanti giocatori; dal menu si invitano fino a 3
+  amici. Chi accetta deve avere già AmnesiaCoop aperto, oppure impostare in
+  Steam, Proprietà di Amnesia, *Opzioni di avvio*:
+  `"C:\percorso\AmnesiaCoop.exe" %command%` (così l'invito avvia la mod).
+  Provato solo con lo Steam simulato delle prove, non con account reali.
+
 Build sperimentale Windows x64, protocollo 19, due giocatori. Il 19 (0.6.3) toglie lo sfarfallio delle luci sul client nello scontro finale (Orb Chamber), rende fluida la visuale del client quando si accuccia e quando gli script la puntano (LookAt), e mostra anche al client la schermata di caricamento con la citazione: si esce insieme, quando entrambi hanno caricato; va installato su entrambi i PC. Il 18 (0.6.1) rende fluidi sul client il salto (previsto con la fisica del gioco, senza il «doppio salto»), l'inclinazione Q/E (calcolata sul client) e la raccolta degli oggetti da inventario (sparisce subito, con il suono); va installato su entrambi i PC. Il 17 riduce il rubber banding del client: ogni frame manda il proprio comando di movimento (ripetuto nei pacchetti successivi, così un pacchetto perso non costa movimento), l'host li simula uno per frame, il client prevede il proprio movimento con il vero corpo del personaggio del gioco e i nemici scorrono fra un aggiornamento e l'altro invece di avanzare a scatti; va installato su entrambi i PC. I protocolli 15 e 16 correggono i salvataggi avanzati (da Chancel in poi) in cui l'host restava bloccato al caricamento perché l'inventario non arrivava al client (percorsi delle immagini degli oggetti, per esempio il secchio di catrame) e la chiusura della sessione quando si rompe una porta del castello; va installato su entrambi i PC. Il 14 mostra anche al client le porte rotte dall'host (sfondate da un mostro, da uno script o da un oggetto lanciato); il 13 aveva aggiunto l'inclinazione laterale (Q/E) del client e le entità con scala speculare (18_cistern). Host e client devono usare la stessa build. Entrambi devono possedere Amnesia: The Dark Descent, usare gli stessi dati e la stessa build. La campagna intera non è ancora certificata; le prove sono nei documenti QA dentro `source.zip`.
 
 L'aggiornamento del 6 ottobre corregge la previsione del client sui gradini:

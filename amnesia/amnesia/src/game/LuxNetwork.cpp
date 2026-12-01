@@ -32,6 +32,7 @@
 #include "LuxLoadScreenHandler.h"
 #include "LuxSavedGameTypes.h"
 #include "LuxSavedGame.h"
+#include "LuxMapHelper.h"
 #include "impl/tinyXML/tinyxml.h"
 #include "resources/BinaryBuffer.h"
 #include "../../../HPL2/dependencies/sources/zlib/zlib.h"
@@ -152,7 +153,8 @@ void PreloadReplicaAssets(const std::string& map) {
         " load_us=" + std::to_string(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-start).count()));
 }
 }
-cLuxNetwork::cLuxNetwork() : iLuxUpdateable("LuxNetwork"), mSession(NetLog) {}
+static std::string CleanNickname(const std::string& text);
+cLuxNetwork::cLuxNetwork() : iLuxUpdateable("LuxNetwork") { mSession.reset(new online::Session(NetLog)); mLinks.resize(1); }
 cLuxNetwork::~cLuxNetwork() {
     for (const char* name : {"net_host", "net_join", "net_disconnect", "net_status", "net_ping"})
         cImGuiConsole::UnregisterCommand(name);
@@ -161,13 +163,39 @@ void cLuxNetwork::OnStart() {
     const auto lastRole = gpBase->mpMainConfig->GetString("Online","LastRole","");
     mLastRole = lastRole == "host" ? online::Role::Host : lastRole == "client" ? online::Role::Client : online::Role::Offline;
     mClearImage = gpBase->mpMainConfig->GetBool("Online","ClearImage",true);
+    mCapacity = std::max(2, std::min(int(online::MaxPlayers), gpBase->mpMainConfig->GetInt("Online","Players",2)));
+    {
+        std::string name = gpBase->mpMainConfig->GetString("Online","Nickname","");
+        if(const char* forced = std::getenv("AMNESIA_NET_NAME")) name = forced;
+        if(CleanNickname(name).empty() && luxsteam::Available()) name = luxsteam::UserName(luxsteam::LocalUser());
+        if(CleanNickname(name).empty()) { const char* user = std::getenv("USERNAME"); name = user ? user : "Player"; }
+        mNickname = CleanNickname(name); if(mNickname.empty()) mNickname = "Player";
+        mSession->SetLocalName(mNickname);
+    }
+    if(const char* players = std::getenv("AMNESIA_NET_PLAYERS")) mCapacity = std::max(2, std::min(int(online::MaxPlayers), std::atoi(players)));
+    mNameplateMode = std::max(0, std::min(3, gpBase->mpMainConfig->GetInt("Online","Nameplates",2)));
+    if(const char* plates = std::getenv("AMNESIA_NET_NAMEPLATES")) mNameplateMode = std::max(0, std::min(3, std::atoi(plates)));
+    {
+        // Tasti configurabili (F6..F11): elenco compagni, rete, bug.
+        auto key = [](const tString& name, eKey fallback) {
+            const tString keys[] = {"F6","F7","F9","F10","F11"}; const eKey codes[] = {eKey_F6,eKey_F7,eKey_F9,eKey_F10,eKey_F11};
+            for(int i = 0; i < 5; ++i) if(cString::ToUpperCase(name) == keys[i]) return int(codes[i]);
+            return int(fallback);
+        };
+        mRosterKey = key(gpBase->mpMainConfig->GetString("Online","RosterKey","F6"), eKey_F6);
+        mOverlayKey = key(gpBase->mpMainConfig->GetString("Online","OverlayKey","F7"), eKey_F7);
+        mBugKey = key(gpBase->mpMainConfig->GetString("Online","BugKey","F9"), eKey_F9);
+    }
     const tString savedIdentity = gpBase->mpMainConfig->GetString("Online","ResumeIdentity","");
     char* identityEnd = NULL; const uint64_t identity = std::strtoull(savedIdentity.c_str(),&identityEnd,10);
-    if(!savedIdentity.empty() && identityEnd && !*identityEnd && identity) mSession.SetLocalIdentity(identity);
+    if(!savedIdentity.empty() && identityEnd && !*identityEnd && identity) mSession->SetLocalIdentity(identity);
     else {
-        gpBase->mpMainConfig->SetString("Online","ResumeIdentity",std::to_string(mSession.LocalIdentity()));
+        gpBase->mpMainConfig->SetString("Online","ResumeIdentity",std::to_string(mSession->LocalIdentity()));
         if(gpBase->mbSaveConfigAtExit) gpBase->mpMainConfig->Save();
     }
+    // Prove: identità fissa per istanza (i profili di prova non salvano la
+    // configurazione), così un client riavviato rientra come lo stesso PC.
+    if(const char* fixed = std::getenv("AMNESIA_NET_TEST_IDENTITY")) { const uint64_t value = std::strtoull(fixed, NULL, 10); if(value) mSession->SetLocalIdentity(value); }
     mOriginalFocusWait = gpBase->mpEngine->GetWaitIfAppOutOfFocus();
     const char* smoke = std::getenv("AMNESIA_NET_SMOKE_SECONDS");
     if (smoke && Port(smoke, mSmokeSeconds) && mSmokeSeconds <= 900)
@@ -196,11 +224,11 @@ void cLuxNetwork::OnStart() {
         [this](const cImGuiConsole::tArgs&) { Disconnect(); NetLog("[NET/CONNECTION] Session closed"); });
     cImGuiConsole::RegisterCommand("net_status", "net_status - role and handshake status",
         [this](const cImGuiConsole::tArgs&) {
-            const char* role = mSession.GetRole() == online::Role::Host ? "host" : mSession.GetRole() == online::Role::Client ? "client" : "offline";
-            NetLog(std::string("[NET] role=") + role + " connected=" + (mSession.Connected() ? "yes" : "no") + " protocol=" + std::to_string(online::ProtocolVersion) + "; epoch=" + std::to_string(mEpoch));
+            const char* role = mSession->GetRole() == online::Role::Host ? "host" : mSession->GetRole() == online::Role::Client ? "client" : "offline";
+            NetLog(std::string("[NET] role=") + role + " connected=" + (mSession->Connected() ? "yes" : "no") + " protocol=" + std::to_string(online::ProtocolVersion) + "; epoch=" + std::to_string(mEpoch));
         });
     cImGuiConsole::RegisterCommand("net_ping", "net_ping - ENet round trip milliseconds",
-        [this](const cImGuiConsole::tArgs&) { NetLog("[NET] RTT=" + std::to_string(mSession.Ping()) + " ms"); });
+        [this](const cImGuiConsole::tArgs&) { NetLog("[NET] RTT=" + std::to_string(mSession->Ping()) + " ms"); });
     // Environment leaves Amnesia's legacy init-config command line intact.
     const char* role = std::getenv("AMNESIA_NET_ROLE");
     if (!role) {
@@ -210,6 +238,8 @@ void cLuxNetwork::OnStart() {
     uint16_t port = online::DefaultPort;
     const char* portText = std::getenv("AMNESIA_NET_PORT");
     if (portText && !Port(portText, port)) { NetLog("[NET] Invalid AMNESIA_NET_PORT"); return; }
+    // Prova della lobby: come dal menu, si parte "non pronto".
+    if (TestFlag("AMNESIA_NET_TEST_LOBBY")) SetLocalReady(false);
     if (std::string(role) == "host") Host(port);
     else if (std::string(role) == "client") {
         const char* address = std::getenv("AMNESIA_NET_ADDRESS");
@@ -217,15 +247,15 @@ void cLuxNetwork::OnStart() {
         if(std::getenv("AMNESIA_NET_TEST_STEAM_JOIN")) NetLog("[NET/STEAM] QA client waits for the Steam join request");
         else Join(address ? address : "127.0.0.1", port);
     } else NetLog("[NET] AMNESIA_NET_ROLE must be host or client");
-    if (mSession.GetRole() != online::Role::Offline || mSmokeSeconds)
+    if (mSession->GetRole() != online::Role::Offline || mSmokeSeconds)
         gpBase->mpEngine->SetWaitIfAppOutOfFocus(false);
 }
 void cLuxNetwork::Update(float timeStep) {
     luxsteam::Update();
     UpdateSteam();
     gpBase->mpEngine->SetWaitIfAppOutOfFocus(
-        mSession.GetRole() == online::Role::Offline && !mSmokeSeconds ? mOriginalFocusWait : false);
-    mSession.Poll();
+        mSession->GetRole() == online::Role::Offline && !mSmokeSeconds ? mOriginalFocusWait : false);
+    PollTransport();
     if(!mTestLanternSounds.empty()) {
         // HPL starts a newly created GUI entry in the following sound update.
         // Validate its pointer and ID before inspecting that live channel.
@@ -243,83 +273,17 @@ void cLuxNetwork::Update(float timeStep) {
             } else ++it;
         }
     }
-    if(IsClientReplica() && mSession.PartnerLeftVoluntarily()) {
-        NetLog("[NET/CONNECTION] Host left voluntarily; returning to main menu"); Disconnect();
-    }
-    const auto connectionNow = std::chrono::steady_clock::now();
-    online::PlayerInput freshInput;
-    const bool hostRole = mSession.GetRole() == online::Role::Host;
-    if(hostRole && mSession.ReadInput(freshInput)) {
-        // Field diagnostic: input that stopped arriving for a while, i.e. a
-        // latency spike on the path or a stalled client. ReadInput already
-        // treats input older than 250 ms as missing.
-        if(mInputLeaseSeen && connectionNow - mInputLeaseAt > std::chrono::milliseconds(500))
-            NetLog("[NET/DIAG] Client input resumed after a " +
-                std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(connectionNow - mInputLeaseAt).count() + 250) +
-                " ms gap; rtt_ms=" + std::to_string(mSession.Ping()));
-        mInputLeaseSeen = true; mInputLeaseAt = connectionNow;
-    }
-    // Pause the campaign only after 3 s without client input. With 1 s, every
-    // latency spike past a second froze the whole world for both players; on
-    // resume the client saw doors, enemies and its partner seconds late and was
-    // pulled back to where the host last had it (2026-10-22 report). Between
-    // 250 ms and 3 s the host keeps simulating and P2 simply stands still.
-    const bool leasePaused = hostRole && mSession.IsWorldApplied(mEpoch) &&
-        mInputLeaseSeen && connectionNow - mInputLeaseAt > std::chrono::seconds(3);
-    if(leasePaused != mInputLeasePaused)
-        NetLog(leasePaused ? "[NET/DIAG] No client input for 3 s; campaign paused until it returns" :
-            "[NET/DIAG] Client input returned; campaign resumed");
-    mInputLeasePaused = leasePaused;
-    if(mSession.Connected()) {
-        if(mConnectionGeneration != mSession.Generation()) {
-            mConnectionGeneration = mSession.Generation();
-            mMapAnnounced = false; mAppliedJournal = false; mJournalBytes.clear();
-            mInputLeaseSeen = mInputLeasePaused = false; mPrediction.Clear(); mVerticalPrediction.Clear(); mLocalInputButtons=0;
-            mJournalTestLastEpoch = 0;
-            if(IsClientReplica()) { mEpoch = 0; mBaselineApplied = false; mAppliedInventory = false; }
-            if(mRecovering) NetLog("[NET/RECOVERY] Partner reconnected; rebuilding authoritative baseline");
-        }
-        mEverConnected = true; mRecovering = false;
-        mMigrationHost = false; mMigrationAttempted = false;
-    } else if(mEverConnected && mSession.GetRole() != online::Role::Offline) {
-        if(mSession.PartnerLeftVoluntarily()) mInputLeaseSeen = mInputLeasePaused = false;
-        if(!mRecovering) { mRecovering = true; mRecoveryStart = connectionNow; mRetryAt = connectionNow; NetLog("[NET/RECOVERY] Connection lost; campaign paused for recovery"); }
-        if(IsClientReplica() && mSession.RetryAllowed() && !mSession.AttemptActive() && connectionNow >= mRetryAt) {
-            mSession.StartClient(mConnectAddress, mConnectPort, true); mRetryAt = connectionNow + std::chrono::seconds(1);
-        }
-        const auto missing = connectionNow - mRecoveryStart;
-        if(!mMigrationHost && !mMigrationAttempted && !mSteamBridge.Running() && mSession.RetryAllowed() && !mSession.PartnerLeftVoluntarily()) {
-            if(IsClientReplica() && missing >= std::chrono::seconds(12) && !mRecoveryCheckpoint.bytes.empty()) {
-                mMigrationAttempted = true;
-                if(!PromoteFromCheckpoint()) NetLog("[NET/RECOVERY] Promotion failed; campaign remains paused");
-            } else if(mSession.GetRole() == online::Role::Host && missing >= std::chrono::seconds(8) && mSession.CheckpointAcknowledged()) {
-                const auto address = mSession.RemoteAddress(); const auto port = mSession.RemotePort();
-                mConnectAddress = address; mConnectPort = port;
-                mSession.StartClient(address,port,true); mWasClient = true; mHadClientConnection = true;
-                mMigrationAttempted = true;
-                NetLog("[NET/RECOVERY] Former host yielded authority; reconnecting to partner");
-            }
-        }
-    }
-    if(IsClientReplica()) {
-        mWasClient = true;
-        if(mSession.Connected()) mHadClientConnection = true;
-    }
-    if(mWasClient && !IsClientReplica()) {
-        mWasClient = mHadClientConnection = false;
-        gpBase->mpEngine->GetUpdater()->BroadcastMessageToAll(eUpdateableMessage_Reset);
-        gpBase->mpInputHandler->ChangeState(eLuxInputState_MainMenu);
-        gpBase->mpEngine->GetUpdater()->SetContainer("MainMenu");
-        NetLog("[NET/CONNECTION] Client session ended; replica world unloaded");
-    }
+    ForEachLink([&] { UpdateLinkConnection(); });
+    UpdateLobbyRoster();
+    UpdateIdentityKeys();
     // QA -Replication: anche l'host cammina (i suoi passi devono arrivare al
     // client nella sua posizione, mentre il client riceve i propri).
-    if(mSmokeSeconds && TestFlag("AMNESIA_NET_TEST_PICKUP") && !TestFlag("AMNESIA_NET_TEST_CAMPAIGN") && mSession.GetRole() == online::Role::Host && gpBase->mpPlayer->GetCharacterBody()) {
+    if(mSmokeSeconds && TestFlag("AMNESIA_NET_TEST_PICKUP") && !TestFlag("AMNESIA_NET_TEST_CAMPAIGN") && mSession->GetRole() == online::Role::Host && gpBase->mpPlayer->GetCharacterBody()) {
         const float elapsed = std::chrono::duration<float>(std::chrono::steady_clock::now() - mSmokeStart).count();
         if(elapsed > 10 && elapsed < 14) gpBase->mpPlayer->GetCharacterBody()->Move(eCharDir_Forward, (int(elapsed) % 2) ? 1.0f : -1.0f);
     }
     // Diagnostica: suoni del mondo in riproduzione, ogni 10 s (host e client).
-    if(mSmokeSeconds && mSession.Connected() && gpBase->mpMapHandler->GetCurrentMap()) {
+    if(mSmokeSeconds && mSession->Connected() && gpBase->mpMapHandler->GetCurrentMap()) {
         const auto soundNow = std::chrono::steady_clock::now();
         if(soundNow - mSoundReportAt > std::chrono::seconds(10)) {
             mSoundReportAt = soundNow;
@@ -331,9 +295,9 @@ void cLuxNetwork::Update(float timeStep) {
         }
     }
     const auto replicationStart = std::chrono::steady_clock::now();
-    UpdateReplication(timeStep);
+    ForEachLink([&] { UpdateReplication(timeStep); });
     // Gli snapshot di questo tick partono subito, non al Poll del tick dopo.
-    mSession.Flush();
+    FlushTransport();
     UpdateGameShot();
     if(!mPendingPickups.empty()) {
         const auto now = std::chrono::steady_clock::now();
@@ -345,7 +309,7 @@ void cLuxNetwork::Update(float timeStep) {
             it = mPendingPickups.erase(it);
         }
     }
-    if(mSession.GetRole() != online::Role::Offline) {
+    if(mSession->GetRole() != online::Role::Offline) {
         const auto replicationEnd = std::chrono::steady_clock::now();
         const auto us = std::chrono::duration_cast<std::chrono::microseconds>(replicationEnd-replicationStart).count();
         mReplicationTotalUs += us; mReplicationMaxUs = std::max(mReplicationMaxUs,int64_t(us)); ++mReplicationSamples;
@@ -370,8 +334,9 @@ void cLuxNetwork::Update(float timeStep) {
     if(mSmokeSeconds && TestFlag("AMNESIA_NET_TEST_FAIRNESS")) UpdateFairnessTest(gpBase->mpMapHandler->GetCurrentMap());
     if(mSmokeSeconds && TestFlag("AMNESIA_NET_TEST_DOOR")) UpdateDoorTest(gpBase->mpMapHandler->GetCurrentMap());
     if(mSmokeSeconds && TestFlag("AMNESIA_NET_TEST_ITEM_PATH")) UpdateItemPathTest();
+    if(mSmokeSeconds && TestFlag("AMNESIA_NET_TEST_PARTY")) UpdatePartyTest(gpBase->mpMapHandler->GetCurrentMap());
     if(mSmokeSeconds && TestFlag("AMNESIA_NET_TEST_SPAWN") && !IsClientReplica() && !mSpawnTestStarted &&
-        mSession.Connected() && mSession.IsWorldApplied(mEpoch) && gpBase->mpPlayer2 && gpBase->mpMapHandler->GetCurrentMap()) {
+        mSession->Connected() && mSession->IsWorldApplied(mEpoch) && gpBase->mpPlayer2 && gpBase->mpMapHandler->GetCurrentMap()) {
         // A crouch-height crawl space with no room around the host (as under the
         // 15_prison_south hole): recreating P2 must not close the session.
         const auto now = std::chrono::steady_clock::now();
@@ -401,7 +366,7 @@ void cLuxNetwork::Update(float timeStep) {
         }
     }
     if(mSmokeSeconds && TestFlag("AMNESIA_NET_TEST_LEVEL_DOOR") && !IsClientReplica() && !mLevelDoorTestStarted &&
-        mSession.Connected() && mSession.IsWorldApplied(mEpoch) && gpBase->mpMapHandler->GetCurrentMap()) {
+        mSession->Connected() && mSession->IsWorldApplied(mEpoch) && gpBase->mpMapHandler->GetCurrentMap()) {
         // 12_storage's door back to 09_back_hall, verbatim from the original map.
         const auto now = std::chrono::steady_clock::now();
         if(!mLevelDoorTestAt.time_since_epoch().count()) mLevelDoorTestAt = now;
@@ -419,6 +384,7 @@ void cLuxNetwork::Update(float timeStep) {
     }
     UpdateRecoveryTest();
     UpdateMenuTest();
+    UpdateLobbyTest();
     UpdateCampaignStartTest();
     UpdateCheckpoint(timeStep);
     if(IsClientReplica() && gpBase->mpEngine->GetUpdater()->GetCurrentContainerName() != "Default") {
@@ -428,7 +394,7 @@ void cLuxNetwork::Update(float timeStep) {
         SendLocalInput(idle,timeStep);
     }
     cLuxMap* map = gpBase->mpMapHandler->GetCurrentMap();
-    if(map && mSession.Connected() && !gpBase->mpMapHandler->GetCoopMode()) {
+    if(map && mSession->Connected() && !gpBase->mpMapHandler->GetCoopMode()) {
         map->GetWorld()->SetActive(true);
         if(gpBase->mpEngine->GetUpdater()->GetCurrentContainerName() != "Default") {
             gpBase->mpEngine->GetUpdater()->RunMessageOnContainer("Default", eUpdateableMessage_Update, timeStep);
@@ -436,10 +402,788 @@ void cLuxNetwork::Update(float timeStep) {
             map = gpBase->mpMapHandler->GetCurrentMap();
         }
     }
+    {
+        bool stop = false;
+        ForEachLink([&] { if(!stop && !UpdateLinkPlayer(map)) stop = HostingMany() ? false : true; });
+        if(stop) return;
+    }
+    if (mSmokeSeconds && std::chrono::steady_clock::now() - mSmokeStart >= std::chrono::seconds(mSmokeSeconds)) {
+        mSmokeSeconds = 0;
+        NetLog("[NET/TEST] Player sounds own_steps=" + std::to_string(mTestOwnStepSounds) + " partner_steps=" + std::to_string(mTestPartnerStepSounds));
+        NetLog("[NET/TEST] Smoke test finished; exiting cleanly");
+        mSession->CloseVoluntarily(); // QA timer completion is an intentional exit, not a simulated crash.
+        gpBase->mpEngine->Exit();
+    }
+}
+// Lega il collegamento `index`: i suoi dati diventano i campi di cLuxNetLink
+// e il suo giocatore gpBase->mpPlayer2 (sull'host). Con un solo collegamento
+// non fa nulla.
+void cLuxNetwork::Bind(size_t index) {
+    if(index == mBound || index >= mLinks.size()) return;
+    cLuxNetLink& self = *this;
+    self.mLinkPlayer = gpBase->mpPlayer2;
+    std::swap(self, mLinks[mBound]);
+    std::swap(self, mLinks[index]);
+    gpBase->mpPlayer2 = self.mLinkPlayer;
+    mBound = index;
+}
+void cLuxNetwork::PollTransport() {
+    if(mTransport) mTransport->Poll();
+    else mSession->Poll();
+}
+void cLuxNetwork::FlushTransport() {
+    if(mTransport) mTransport->Flush();
+    else mSession->Flush();
+}
+void cLuxNetwork::StopTransport() {
+    Bind(0);
+    if(mTransport) { mTransport->Stop(); mTransport.reset(); }
+    // Collegamenti degli altri ospiti: i loro giocatori restano finché la
+    // mappa non li distrugge (DestroyExtraPlayers), le sessioni si chiudono.
+    for(size_t i = 1; i < mLinks.size(); ++i) if(mLinks[i].mSession) mLinks[i].mSession->Stop();
+}
+// Due giocatori: la sessione con il proprio socket, come nella 0.6.3 (anche la
+// migrazione dell'host resta). Tre o quattro: un HostTransport con una
+// sessione per ospite, ID 2..capienza.
+bool cLuxNetwork::StartHostSessions(uint16_t port, bool resume) {
+    StopTransport();
+    if(mCapacity <= 2) { mLinks.resize(1); return mSession->StartHost(port, resume); }
+    mSession->Stop();
+    if(!resume) mLinks.resize(1);
+    mLinks.resize(size_t(mCapacity - 1));
+    std::vector<online::Session*> sessions{mSession.get()};
+    for(size_t i = 1; i < mLinks.size(); ++i) {
+        if(!mLinks[i].mSession) {
+            const std::string tag = " player=" + std::to_string(i + 2);
+            mLinks[i].mSession.reset(new online::Session([tag](const std::string& line) { NetLog(line + tag); }));
+        }
+        mLinks[i].mSession->SetLocalIdentity(mSession->LocalIdentity());
+        mLinks[i].mSession->SetLocalName(mSession->LocalName());
+        mLinks[i].mSession->SetLobbyReady(mSession->LocalReady());
+        sessions.push_back(mLinks[i].mSession.get());
+    }
+    mTransport.reset(new online::HostTransport(NetLog));
+    mTransport->SetOpenSlots(size_t(mCapacity - 1));
+    if(!mTransport->Start(port, sessions, resume)) { mTransport.reset(); mLinks.resize(1); return false; }
+    NetLog("[NET/LOBBY] Hosting up to " + std::to_string(mCapacity) + " players");
+    return true;
+}
+// Nickname: lettere ASCII stampabili, al più 24 byte (vedi online::ValidName).
+static std::string CleanNickname(const std::string& text) {
+    std::string clean;
+    for(char c : text) if(c >= 32 && c <= 126 && clean.size() < online::MaxNameBytes) clean += c;
+    while(!clean.empty() && clean.front() == ' ') clean.erase(clean.begin());
+    while(!clean.empty() && clean.back() == ' ') clean.pop_back();
+    return clean;
+}
+void cLuxNetwork::SetNickname(const std::string& name) {
+    std::string clean = CleanNickname(name);
+    if(clean.empty()) clean = "Player";
+    mNickname = clean;
+    gpBase->mpMainConfig->SetString("Online","Nickname",clean);
+    EachLink([&](cLuxNetLink& link, uint8_t) { if(link.mSession) link.mSession->SetLocalName(clean); });
+}
+void cLuxNetwork::SetLocalReady(bool ready) {
+    EachLink([&](cLuxNetLink& link, uint8_t) { if(link.mSession) link.mSession->SetLobbyReady(ready); });
+}
+std::vector<cLuxNetwork::RosterEntry> cLuxNetwork::Roster() const {
+    std::vector<RosterEntry> roster;
+    if(IsClientReplica()) {
+        online::LobbyState lobby;
+        if(mSession->ReadLobby(lobby)) {
+            for(const auto& player : lobby.players) {
+                RosterEntry entry; entry.id = player.id; entry.name = player.name; entry.ready = player.ready;
+                entry.connected = player.connected; entry.ping = player.ping; entry.self = player.id == mSession->GuestPlayerId();
+                if(entry.self) { entry.name = mNickname; entry.ready = mSession->LocalReady(); entry.ping = uint16_t(std::min<uint32_t>(65535, mSession->Ping())); }
+                roster.push_back(entry);
+            }
+            return roster;
+        }
+        // Host della 0.6.x o roster non ancora arrivato: due giocatori.
+        RosterEntry host; host.id = online::HostPlayerId; host.name = mSession->RemoteName(); host.ready = mSession->RemoteReady(); host.connected = mSession->Connected();
+        host.ping = uint16_t(std::min<uint32_t>(65535, mSession->Ping()));
+        RosterEntry self; self.id = mSession->GuestPlayerId(); self.name = mNickname; self.ready = mSession->LocalReady(); self.connected = mSession->Connected(); self.self = true;
+        roster.push_back(host); roster.push_back(self);
+        return roster;
+    }
+    RosterEntry host; host.id = online::HostPlayerId; host.name = mNickname; host.ready = mSession->LocalReady(); host.connected = true; host.self = true;
+    roster.push_back(host);
+    for(size_t i = 0; i < mLinks.size(); ++i) {
+        const cLuxNetLink& link = i == mBound ? static_cast<const cLuxNetLink&>(*this) : mLinks[i];
+        if(!link.mSession) continue;
+        RosterEntry guest; guest.id = uint8_t(online::HostPlayerId + 1 + i);
+        guest.connected = link.mSession->Connected();
+        if(guest.connected || link.mEverConnected || link.mSession->ExpectedIdentity()) {
+            guest.name = link.mSession->RemoteName(); guest.ready = guest.connected && link.mSession->RemoteReady();
+            guest.ping = uint16_t(std::min<uint32_t>(65535, link.mSession->Ping()));
+        }
+        roster.push_back(guest);
+    }
+    return roster;
+}
+bool cLuxNetwork::PlayerAbsent(const cLuxPlayer* player) const {
+    if(!player || mSession->GetRole() != online::Role::Host) return false;
+    bool absent = false;
+    AnyLink([&](const cLuxNetLink& link) {
+        const cLuxPlayer* own = &link == static_cast<const cLuxNetLink*>(this) ? gpBase->mpPlayer2 : link.mLinkPlayer;
+        if(own != player || !link.mSession) return false;
+        absent = !link.mSession->Connected() && (!link.mRecovering || link.mSession->PartnerLeftVoluntarily() ||
+            std::chrono::steady_clock::now() - link.mRecoveryStart > std::chrono::seconds(AbsentAfterSeconds()));
+        return true;
+    });
+    return absent;
+}
+int cLuxNetwork::ConnectedPlayers() const {
+    if(IsClientReplica()) { int n = 0; for(const auto& entry : Roster()) if(entry.connected) ++n; return n; }
+    int n = 1; AnyLink([&](const cLuxNetLink& link) { if(link.mSession && link.mSession->Connected()) ++n; return false; });
+    return n;
+}
+bool cLuxNetwork::LobbyAllReady() const {
+    if(mSession->GetRole() != online::Role::Host || !mSession->LocalReady()) return false;
+    bool anyGuest = false, allReady = true;
+    AnyLink([&](const cLuxNetLink& link) {
+        if(link.mSession && link.mSession->Connected()) { anyGuest = true; allReady = allReady && link.mSession->RemoteReady(); }
+        return false;
+    });
+    return anyGuest && allReady;
+}
+bool cLuxNetwork::StartAllowed(bool continueSave, std::string& why) const {
+    const bool it = ItalianText();
+    if(mSession->GetRole() != online::Role::Host) { why = it ? "Solo l'host puo avviare la campagna." : "Only the host can start the campaign."; return false; }
+    if(gpBase->mpMapHandler->MapIsLoaded()) { why = it ? "La campagna e gia in corso." : "The campaign is already running."; return false; }
+    if(!LobbyAllReady()) { why = it ? "Servono almeno due giocatori, tutti pronti." : "At least two players are needed, all of them ready."; return false; }
+    if(continueSave && !gpBase->mpSaveHandler->SaveFileExists()) { why = it ? "Nessun salvataggio da continuare." : "There is no saved game to continue."; return false; }
+    why.clear(); return true;
+}
+void cLuxNetwork::Kick(uint8_t id) {
+    if(mSession->GetRole() != online::Role::Host || id <= online::HostPlayerId) return;
+    // Solo nella lobby: in partita il posto e lo stato restano per il rientro.
+    if(gpBase->mpMapHandler->MapIsLoaded()) return;
+    const size_t index = size_t(id - online::HostPlayerId - 1);
+    if(index >= mLinks.size()) return;
+    cLuxNetLink& link = index == mBound ? static_cast<cLuxNetLink&>(*this) : mLinks[index];
+    if(!link.mSession) return;
+    NetLog("[NET/LOBBY] Host removed player=" + std::to_string(id) + " name=" + link.mSession->RemoteName());
+    link.mSession->Kick(); link.mEverConnected = false; link.mRecovering = false;
+}
+// Host: manda a ogni ospite il roster quando cambia e ogni secondo (ping).
+void cLuxNetwork::UpdateLobbyRoster() {
+    if(mSession->GetRole() != online::Role::Host) return;
+    online::LobbyState lobby; lobby.capacity = uint8_t(mCapacity);
+    lobby.phase = gpBase->mpMapHandler->MapIsLoaded() ? 2 : 0;
+    for(const auto& entry : Roster()) {
+        online::LobbyPlayer player; player.id = entry.id; player.name = online::ValidName(entry.name) ? entry.name : "";
+        player.ready = entry.ready; player.connected = entry.connected; player.ping = entry.ping;
+        lobby.players.push_back(player);
+    }
+    const auto bytes = online::EncodeLobby(lobby);
+    if(bytes.empty()) return;
+    const auto now = std::chrono::steady_clock::now();
+    EachLink([&](cLuxNetLink& link, uint8_t) {
+        if(!link.mSession || !link.mSession->Connected()) { link.mLobbyBytes.clear(); return; }
+        if(link.mLobbyBytes == bytes && now - link.mLobbySentAt < std::chrono::seconds(1)) return;
+        if(link.mSession->SendLobby(lobby)) { link.mLobbyBytes = bytes; link.mLobbySentAt = now; }
+    });
+}
+// Prova con 3-4 istanze del gioco (RunMultiPlayerSmoke.ps1). I client si
+// muovono con i propri comandi (AMNESIA_NET_TEST_MOVEMENT); l'host controlla
+// che ogni ospite abbia un corpo distinto e si sia mosso dal punto di comparsa,
+// poi che un nemico scelga come bersaglio ciascun giocatore. Ogni client
+// controlla di ricevere tutti i giocatori e di vederli muoversi.
+void cLuxNetwork::UpdatePartyTest(cLuxMap* map) {
+    if(!map || !gpBase->mpPlayer->GetCharacterBody()) return;
+    const int expected = std::max(2, std::min(int(online::MaxPlayers), std::atoi(std::getenv("AMNESIA_NET_PLAYERS") ? std::getenv("AMNESIA_NET_PLAYERS") : "2")));
+    const auto now = std::chrono::steady_clock::now();
+    const bool logNow = now - mPartyLogAt > std::chrono::seconds(2);
+    if(logNow) mPartyLogAt = now;
+    if(IsClientReplica()) {
+        if(mSnapshots.empty() || mPartyClientPassed) return;
+        const auto& latest = mSnapshots.back().state;
+        int moving = 0;
+        for(int i = 0; i < int(latest.playerCount); ++i) {
+            const auto& p = latest.players[i];
+            if(p.id == mSession->GuestPlayerId()) continue;
+            const cVector3f feet(p.x / 1000.0f, p.y / 1000.0f, p.z / 1000.0f);
+            if(!mPartyAvatarStart.count(p.id)) mPartyAvatarStart[p.id] = feet;
+            if((feet - mPartyAvatarStart[p.id]).Length() > 0.5f) mPartyAvatarMoved[p.id] = true;
+        }
+        for(const auto& moved : mPartyAvatarMoved) if(moved.second) ++moving;
+        int bodies = 0;
+        for(const auto& avatar : mExtraAvatars) if(avatar.player && avatar.player->GetCharacterBody()) ++bodies;
+        if(logNow) NetLog("[NET/TEST] Party client id=" + std::to_string(mSession->GuestPlayerId()) + " players=" + std::to_string(latest.playerCount) +
+            " extra_avatars=" + std::to_string(bodies) + " others_moved=" + std::to_string(moving));
+        // L'host non cammina: si contano gli altri ospiti (expected - 2).
+        if(int(latest.playerCount) == expected && bodies == expected - 2 && moving >= expected - 2 && mClientMoved) {
+            mPartyClientPassed = true;
+            if(!mPartyBugMarked) { mPartyBugMarked = true; MarkBug(); }
+            NetLog("[NET/TEST] PASS party client id=" + std::to_string(mSession->GuestPlayerId()) + " players=" + std::to_string(expected) +
+                " avatars=" + std::to_string(bodies) + " moving=" + std::to_string(moving));
+        }
+        return;
+    }
+    if(mSession->GetRole() != online::Role::Host) return;
+    int guests = 0, moved = 0; std::vector<iPhysicsBody*> bodies; std::string detail;
+    EachLink([&](cLuxNetLink& link, uint8_t id) {
+        cLuxPlayer* player = &link == static_cast<cLuxNetLink*>(this) ? gpBase->mpPlayer2 : link.mLinkPlayer;
+        if(!link.mSession || !link.mSession->Connected() || !player || !player->GetCharacterBody()) return;
+        ++guests;
+        const float distance = (player->GetCharacterBody()->GetFeetPosition() - link.mRemoteSpawnFeet).Length();
+        if(distance > 0.5f) ++moved;
+        bodies.push_back(player->GetCharacterBody()->GetCurrentBody());
+        detail += " id" + std::to_string(id) + "_moved_m=" + std::to_string(distance) + " name=" + link.mSession->RemoteName();
+    });
+    std::sort(bodies.begin(), bodies.end());
+    const bool distinct = std::unique(bodies.begin(), bodies.end()) == bodies.end();
+    if(logNow) NetLog("[NET/TEST] Party host guests=" + std::to_string(guests) + " moved=" + std::to_string(moved) + " distinct_bodies=" + std::to_string(distinct) + detail);
+    if(!mPartyHostPassed && guests == expected - 1 && moved == guests && distinct) {
+        mPartyHostPassed = true;
+        NetLog("[NET/TEST] PASS party host players=" + std::to_string(expected) + " guests_moved=" + std::to_string(moved) + " distinct_bodies=1");
+    }
+    if(mPartyHostPassed && !mPartyTargetsDone) {
+        mPartyTargetsDone = true;
+        const cVector3f position = gpBase->mpPlayer->GetCharacterBody()->GetFeetPosition() + gpBase->mpPlayer->GetCamera()->GetForward() * 3.0f;
+        map->CreateEntity("online_party_grunt", "entities/enemy/servant_grunt/servant_grunt.ent", cMath::MatrixTranslate(position), cVector3f(1));
+        iLuxEntity* entity = map->GetEntityByName("online_party_grunt");
+        if(entity && entity->GetEntityType() == eLuxEntityType_Enemy) {
+            iLuxEnemy* enemy = static_cast<iLuxEnemy*>(entity);
+            enemy->SetActive(true); enemy->ChangeState(eLuxEnemyState_Wait); enemy->SetDisabled(true);
+            std::string report; const bool ok = enemy->TestPartyTargeting(report);
+            NetLog(std::string("[NET/TEST] ") + (ok ? "PASS" : "FAIL") + " party enemy targets every player" + report);
+            map->DestroyEntity(enemy);
+        } else NetLog("[NET/TEST] FAIL party enemy fixture creation");
+    }
+    // Interazioni: ogni ospite raccoglie il proprio acciarino; deve andare a lui.
+    if(mPartyTargetsDone && !mPartyItemsSpawned) {
+        mPartyItemsSpawned = true;
+        // Ogni ospite accanto all'host (il punto di partenza è libero), rivolto
+        // come lui: il percorso fatto camminando può finire dietro una
+        // ragnatela o un altro oggetto che prende il fuoco dell'interazione.
+        auto* hostBody = gpBase->mpPlayer->GetCharacterBody();
+        const float hostYaw = hostBody->GetYaw();
+        const cVector3f right(std::cos(hostYaw), 0, -std::sin(hostYaw));
+        const float offsets[] = {0, 0.7f, -0.7f, 1.4f, -1.4f};
+        EachLink([&](cLuxNetLink& link, uint8_t id) {
+            cLuxPlayer* player = &link == static_cast<cLuxNetLink*>(this) ? gpBase->mpPlayer2 : link.mLinkPlayer;
+            if(!link.mSession || !link.mSession->Connected() || !player || !player->GetCamera() || !player->GetCharacterBody()) return;
+            const cVector3f feet = hostBody->GetFeetPosition() + right * offsets[std::min<int>(id - 1, 4)] + cVector3f(0, 0.02f, 0);
+            player->GetCharacterBody()->SetFeetPosition(feet); player->GetCharacterBody()->SetForceVelocity(cVector3f(0));
+            player->GetCharacterBody()->SetYaw(hostYaw); player->GetCamera()->SetYaw(hostYaw); player->GetCamera()->SetPitch(0);
+            const std::string name = "online_party_item_" + std::to_string(id);
+            const cVector3f forward(-std::sin(hostYaw), 0, -std::cos(hostYaw));
+            const cVector3f position = feet + cVector3f(0, 1.1f, 0) + forward * 0.8f;
+            map->CreateEntity(name, "entities/item/tinderbox/tinderbox.ent", cMath::MatrixTranslate(position), cVector3f(1));
+            iLuxEntity* fixture = map->GetEntityByName(name);
+            if(fixture && fixture->GetEntityType() == eLuxEntityType_Prop) {
+                iLuxProp* prop = static_cast<iLuxProp*>(fixture);
+                for(int i = 0; i < prop->GetBodyNum(); ++i) prop->GetBody(i)->SetMass(0);
+                mPartyItemStart[id] = player->GetTinderboxes(); mPartyItemDone[id] = false;
+            }
+        });
+        NetLog("[NET/TEST] Party items spawned for " + std::to_string(mPartyItemStart.size()) + " guests");
+    }
+    if(mPartyItemsSpawned && !mPartyItemsPassed && !mPartyItemStart.empty()) {
+        bool all = true;
+        EachLink([&](cLuxNetLink& link, uint8_t id) {
+            if(!mPartyItemStart.count(id) || mPartyItemDone[id]) return;
+            cLuxPlayer* player = &link == static_cast<cLuxNetLink*>(this) ? gpBase->mpPlayer2 : link.mLinkPlayer;
+            if(iLuxEntity* item = map->GetEntityByName("online_party_item_" + std::to_string(id))) {
+                all = false;
+                if(logNow && player && player->GetCamera() && item->GetEntityType() == eLuxEntityType_Prop && static_cast<iLuxProp*>(item)->GetBodyNum()) {
+                    const cVector3f to = static_cast<iLuxProp*>(item)->GetBody(0)->GetLocalPosition() - player->GetCamera()->GetPosition();
+                    const float angle = cMath::ToDeg(std::acos(std::max(-1.0f, std::min(1.0f, cMath::Vector3Dot(cMath::Vector3Normalize(to), player->GetCamera()->GetForward())))));
+                    NetLog("[NET/TEST] Party item waiting player=" + std::to_string(id) + " distance_m=" + std::to_string(to.Length()) + " aim_error_deg=" + std::to_string(angle) +
+                        " focus=" + (player->GetEntityInFocus() ? player->GetEntityInFocus()->GetName() : std::string("none")) +
+                        " state=" + std::to_string(int(player->GetCurrentState())) + " active=" + std::to_string(player->IsActive()));
+                }
+                return;
+            }
+            mPartyItemDone[id] = true;
+            const bool mine = player && player->GetTinderboxes() == mPartyItemStart[id] + 1;
+            NetLog(std::string("[NET/TEST] ") + (mine ? "Party item picked by its own player " : "FAIL party item went to someone else, player ") + std::to_string(id));
+        });
+        for(const auto& done : mPartyItemDone) all = all && done.second;
+        if(all) { mPartyItemsPassed = true; NetLog("[NET/TEST] PASS party every guest picked up its own item"); if(!mPartyBugMarked) { mPartyBugMarked = true; MarkBug(); } }
+    }
+    UpdatePartyCampaign(map, expected);
+}
+void cLuxNetwork::UpdateIdentityKeys() {
+    // Prova: uno screenshot qualche fotogramma dopo il primo nickname disegnato.
+    if(mNameplateShotFrames > 0 && --mNameplateShotFrames == 0) {
+        const char* path = std::getenv("AMNESIA_QA_NAMEPLATE_SHOT");
+        cBitmap* bitmap = gpBase->mpEngine->GetGraphics()->GetLowLevel()->CopyFrameBufferToBitmap();
+        if(bitmap && path) { gpBase->mpEngine->GetResources()->GetBitmapLoaderHandler()->SaveBitmap(bitmap, cString::To16Char(path), 0); NetLog(std::string("[NET/TEST] Nameplate screenshot saved ") + path); }
+        if(bitmap) hplDelete(bitmap);
+    }
+    if(mSession->GetRole() == online::Role::Offline || !gpBase->mpMapHandler->GetCurrentMap()) return;
+    auto* keyboard = gpBase->mpEngine->GetInput()->GetKeyboard();
+    mRosterKeyDown = keyboard->KeyIsDown(eKey(mRosterKey));
+    // Prove: elenco dei compagni e statistiche sempre aperti (screenshot).
+    if(mSmokeSeconds && TestFlag("AMNESIA_NET_TEST_PANELS")) { mRosterKeyDown = true; mOverlayOn = true; }
+    const bool overlay = keyboard->KeyIsDown(eKey(mOverlayKey));
+    if(overlay && !mOverlayKeyDown) { mOverlayOn = !mOverlayOn; NetLog(std::string("[NET/DIAG] Network overlay ") + (mOverlayOn ? "on" : "off")); }
+    mOverlayKeyDown = overlay;
+    const bool bug = keyboard->KeyIsDown(eKey(mBugKey));
+    if(bug && !mBugKeyDown) MarkBug();
+    mBugKeyDown = bug;
+    // Nomi del roster ogni secondo (per nickname e elenco senza rifarlo a ogni fotogramma).
+    const auto now = std::chrono::steady_clock::now();
+    if(now - mRosterNamesAt > std::chrono::seconds(1)) {
+        mRosterNamesAt = now; mRosterNames.clear();
+        for(const auto& entry : Roster()) mRosterNames[entry.id] = entry.name;
+    }
+}
+// Segnalazione di un bug durante la partita: tutto quello che serve a capire
+// la situazione in una riga del log, più uno screenshot nella cartella del log.
+void cLuxNetwork::MarkBug() {
+    cLuxMap* map = gpBase->mpMapHandler->GetCurrentMap();
+    cLuxPlayer* self = gpBase->mpPlayer;
+    if(!map || !self || !self->GetCharacterBody()) return;
+    const cVector3f feet = self->GetCharacterBody()->GetFeetPosition();
+    std::string nearby;
+    cLuxEntityIterator it = map->GetEntityIterator();
+    unsigned count = 0;
+    while(it.HasNext() && count < 12) {
+        iLuxEntity* entity = it.Next();
+        if(!entity->GetMeshEntity()) continue;
+        if((entity->GetMeshEntity()->GetWorldPosition() - feet).Length() > 5) continue;
+        nearby += (nearby.empty() ? "" : ",") + entity->GetName(); ++count;
+    }
+    char text[512];
+    std::snprintf(text, sizeof text, "[NET/BUGMARK] player=%d name=%s role=%s map=%s epoch=%u feet=%.2f,%.2f,%.2f yaw=%.2f health=%.0f sanity=%.0f oil=%.0f state=%d dead=%d players=%d rtt_ms=%u",
+        CoopPlayerId(self), mNickname.c_str(), IsClientReplica() ? "client" : "host", map->GetName().c_str(), mEpoch, feet.x, feet.y, feet.z,
+        self->GetCamera()->GetYaw(), self->GetHealth(), self->GetSanity(), self->GetLampOil(), int(self->GetCurrentState()), self->IsDead() ? 1 : 0,
+        ConnectedPlayers(), mSession->Ping());
+    NetLog(std::string(text) + " nearby=" + nearby);
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    const tWString file = gpBase->msBaseSavePath + _W("bugmark_") + cString::To16Char(std::to_string(ms)) + _W(".png");
+    cBitmap* bitmap = gpBase->mpEngine->GetGraphics()->GetLowLevel()->CopyFrameBufferToBitmap();
+    if(bitmap) { gpBase->mpEngine->GetResources()->GetBitmapLoaderHandler()->SaveBitmap(bitmap, file, 0); hplDelete(bitmap); }
+    NetLog("[NET/BUGMARK] screenshot=" + cString::To8Char(file));
+}
+// Nickname sopra i compagni, nel colore del giocatore. Solo se la testa è in
+// vista (raggio della mappa che si ferma su muri e porte chiuse, come la vista
+// dei nemici) e secondo la modalità scelta; mai la posizione attraverso i muri.
+void cLuxNetwork::DrawCompanions() {
+    cLuxPlayer* self = gpBase->mpPlayer;
+    if(!self || !self->GetCamera()) return;
+    cCamera* camera = self->GetCamera();
+    const cVector2f virtualSize = gpBase->mpGameHudSet->GetVirtualSize();
+    const cMatrixf viewProjection = cMath::MatrixMul(camera->GetProjectionMatrix(), camera->GetViewMatrix());
+    cLuxPlayer* all[4]; const int count = CoopPlayers(all, 4);
+    struct Shown { uint8_t id; float distance; bool dead, absent; };
+    std::vector<Shown> list;
+    for(int i = 0; i < count; ++i) {
+        cLuxPlayer* other = all[i];
+        if(other == self || !other->GetCharacterBody() || !other->GetCamera()) continue;
+        const uint8_t id = uint8_t(CoopPlayerId(other));
+        const bool absent = PlayerAbsent(other);
+        list.push_back({id, (other->GetCamera()->GetPosition() - camera->GetPosition()).Length(), other->IsDead(), absent});
+        if(mNameplateMode == 0 || absent || other->IsDead()) continue;
+        const cVector3f head = other->GetCamera()->GetPosition() + cVector3f(0, 0.32f, 0);
+        const cVector3f toHead = head - camera->GetPosition();
+        const float distance = toHead.Length();
+        const float maxDistance = mNameplateMode == 1 ? 25.0f : mNameplateMode == 2 ? 15.0f : 8.0f;
+        // Sotto un metro il compagno riempie la vista (e la testa è al bordo):
+        // niente nome.
+        if(distance < 1.0f || distance > maxDistance) continue;
+        if(mNameplateMode == 2) {
+            // Guardando il compagno: entro ~7 gradi dalla direzione di vista.
+            const float cosine = cMath::Vector3Dot(toHead / distance, camera->GetForward());
+            if(cosine < std::cos(cMath::ToRad(7.0f) + std::atan2(0.4f, distance))) continue;
+        }
+        const cVector3f view = cMath::MatrixMul(camera->GetViewMatrix(), head);
+        if(view.z >= -0.05f) continue; // dietro la telecamera
+        if(!gpBase->mpMapHelper->CheckLineOfSight(camera->GetPosition(), head, true) &&
+           !gpBase->mpMapHelper->CheckLineOfSight(camera->GetPosition(), other->GetCamera()->GetPosition() - cVector3f(0, 0.5f, 0), true)) continue;
+        const cVector3f clip = cMath::MatrixMulDivideW(viewProjection, head);
+        // Solo se il testo sta tutto nell'inquadratura.
+        if(std::fabs(clip.x) > 0.85f || clip.y > 0.9f || clip.y < -0.9f) continue;
+        const cVector2f screen((clip.x * 0.5f + 0.5f) * virtualSize.x, (0.5f - clip.y * 0.5f) * virtualSize.y);
+        auto name = mRosterNames.find(id);
+        const std::string text = name != mRosterNames.end() && !name->second.empty() ? name->second : "Player " + std::to_string(id);
+        cColor color = PlayerColor(id);
+        color.a = std::max(0.35f, std::min(0.9f, 1.2f - distance / maxDistance));
+        const float size = std::max(11.0f, std::min(17.0f, 20.0f - distance * 0.6f));
+        gpBase->mpGameHudSet->DrawFont(gpBase->mpDefaultFont, cVector3f(screen.x, screen.y, 25), cVector2f(size, size), color,
+            eFontAlign_Center, eGuiMaterial_FontNormal, cString::UTF8ToWChar(text).c_str());
+        if(mSmokeSeconds && !mTestNameplatesLogged[id]) {
+            mTestNameplatesLogged[id] = true;
+            if(mNameplateShotFrames < 0 && std::getenv("AMNESIA_QA_NAMEPLATE_SHOT")) mNameplateShotFrames = 3;
+            NetLog("[NET/TEST] Nameplate shown for player " + std::to_string(id) + " name=" + text + " mode=" + std::to_string(mNameplateMode) +
+                " distance_m=" + std::to_string(distance) + " color=" + std::to_string(color.r) + "," + std::to_string(color.g) + "," + std::to_string(color.b));
+        }
+    }
+    if(!mRosterKeyDown) return;
+    // Elenco dei compagni (F6): nome, ruolo, vivo/morto, collegato, ping. Niente posizioni.
+    const bool it = ItalianText();
+    float y = 70;
+    gpBase->mpGameHudSet->DrawFont(gpBase->mpDefaultFont, cVector3f(30, y, 26), cVector2f(16, 16), cColor(0.85f, 0.85f),
+        eFontAlign_Left, eGuiMaterial_FontNormal, it ? _W("Compagni") : _W("Companions"));
+    for(const auto& entry : Roster()) {
+        // Un posto mai occupato non è un compagno.
+        if(!entry.connected && entry.name.empty()) continue;
+        y += 22;
+        std::string line = entry.name.empty() ? "Player " + std::to_string(entry.id) : entry.name;
+        line += entry.id == online::HostPlayerId ? (it ? " - host" : " - host") : (it ? " - giocatore " : " - player ") + std::to_string(entry.id);
+        if(entry.self) line += it ? " (tu)" : " (you)";
+        bool dead = false, absent = !entry.connected;
+        for(const auto& shown : list) if(shown.id == entry.id) { dead = shown.dead; absent = absent || shown.absent; }
+        if(entry.self) dead = self->IsDead();
+        line += absent ? (it ? " - disconnesso" : " - disconnected") : dead ? (it ? " - morto" : " - dead") : (it ? " - vivo" : " - alive");
+        if(!entry.self && entry.connected && entry.ping) line += " - " + std::to_string(entry.ping) + " ms";
+        gpBase->mpGameHudSet->DrawFont(gpBase->mpDefaultFont, cVector3f(30, y, 26), cVector2f(15, 15), PlayerColor(entry.id),
+            eFontAlign_Left, eGuiMaterial_FontNormal, cString::UTF8ToWChar(line).c_str());
+    }
+}
+// F7: FPS, tempo del fotogramma, ID, giocatori, RTT, varianza, perdite, coda
+// dei comandi, ritardo di interpolazione, ultima correzione; sull'host una riga
+// per ogni ospite.
+void cLuxNetwork::DrawNetOverlay() {
+    std::vector<std::string> lines;
+    char text[256];
+    std::snprintf(text, sizeof text, "FPS %.0f  frame %.1f ms  player %d  players %d/%d  %s", mFrameTimeAvg > 0 ? 1.0f / mFrameTimeAvg : 0.0f,
+        mFrameTimeAvg * 1000, CoopPlayerId(gpBase->mpPlayer), ConnectedPlayers(), IsClientReplica() ? std::max<int>(2, int(Roster().size())) : mCapacity,
+        mSession->Loading() ? "loading" : WaitingForMap() ? "waiting" : "playing");
+    lines.push_back(text);
+    if(IsClientReplica()) {
+        const online::PeerStats stats = mSession->Stats();
+        std::snprintf(text, sizeof text, "host: rtt %u ms  jitter %u ms  loss %.1f%%  interp 100 ms  snapshots %u  correction %.1f cm",
+            stats.rtt, stats.rttVariance, stats.loss * 100, unsigned(mSnapshots.size()), 100.0f * mCorrectionMax);
+        lines.push_back(text);
+    } else EachLink([&](cLuxNetLink& link, uint8_t id) {
+        if(!link.mSession || !link.mSession->Connected()) return;
+        const online::PeerStats stats = link.mSession->Stats();
+        std::snprintf(text, sizeof text, "player %u %s: rtt %u ms  jitter %u ms  loss %.1f%%  input queue %u/%u  %s", unsigned(id), link.mSession->RemoteName().c_str(),
+            stats.rtt, stats.rttVariance, stats.loss * 100, unsigned(link.mSession->InputQueueDepth()), unsigned(link.mSession->InputQueueTarget()),
+            link.mSession->IsWorldApplied(link.mEpoch) ? "in game" : "loading");
+        lines.push_back(text);
+    });
+    float y = 400;
+    for(const auto& line : lines) {
+        gpBase->mpGameHudSet->DrawFont(gpBase->mpDefaultFont, cVector3f(20, y, 27), cVector2f(12, 12), cColor(0.9f, 0.9f, 0.75f, 0.9f),
+            eFontAlign_Left, eGuiMaterial_FontNormal, cString::To16Char(line).c_str());
+        y += 15;
+    }
+}
+void cLuxNetwork::SaveExtraPlayers(cContainerVec<cLuxCoopPlayer_SaveData>& out) {
+    if(mSession->GetRole() != online::Role::Host) return;
+    for(size_t i = 0; i < mLinks.size(); ++i) {
+        if(i == mBound) continue;
+        const cLuxNetLink& link = mLinks[i];
+        if(!link.mLinkPlayer || !link.mLinkPlayer->GetCharacterBody()) continue;
+        cLuxCoopPlayer_SaveData entry;
+        entry.mlId = int(online::HostPlayerId + 1 + i);
+        entry.msIdentity = link.mSession ? std::to_string(link.mSession->ExpectedIdentity()) : "0";
+        entry.mData.FromPlayer(link.mLinkPlayer);
+        // cLuxPlayer_SaveData possiede mpStateData (l'azione in corso, come una
+        // leva tenuta) e lo libera nel distruttore: le copie del contenitore lo
+        // libererebbero due volte. Gli ospiti oltre P2 ripartono in stato normale.
+        if(entry.mData.mpStateData) { hplDelete(entry.mData.mpStateData); entry.mData.mpStateData = NULL; }
+        entry.mData.mlState = eLuxPlayerState_Normal;
+        out.Add(entry);
+    }
+    // Chi non è rientrato dall'ultimo caricamento conserva il suo stato.
+    for(const auto& pending : mPendingPlayerSaves) out.Add(*pending.data);
+}
+void cLuxNetwork::LoadExtraPlayers(cContainerVec<cLuxCoopPlayer_SaveData>& saved, cLuxMap* map) {
+    mPendingPlayerSaves.clear();
+    cContainerVecIterator<cLuxCoopPlayer_SaveData> it = saved.GetIterator();
+    while(it.HasNext()) {
+        cLuxCoopPlayer_SaveData& entry = it.Next();
+        // Vedi SaveExtraPlayers: niente stato posseduto, così le copie sono sicure.
+        if(entry.mData.mpStateData) { hplDelete(entry.mData.mpStateData); entry.mData.mpStateData = NULL; entry.mData.mlState = eLuxPlayerState_Normal; }
+        PendingPlayerSave pending; pending.id = entry.mlId;
+        pending.identity = std::strtoull(entry.msIdentity.c_str(), NULL, 10);
+        pending.data = std::make_shared<cLuxCoopPlayer_SaveData>(entry);
+        mPendingPlayerSaves.push_back(pending);
+    }
+    if(!mPendingPlayerSaves.empty()) NetLog("[NET/SAVE] Saved state for " + std::to_string(mPendingPlayerSaves.size()) + " more players");
+    ForEachLink([&] { ApplyPendingPlayerSave(map); });
+}
+// Collegamento legato: se il suo giocatore è nel mondo, gli dà lo stato salvato
+// con la stessa identità (o con lo stesso ID).
+void cLuxNetwork::ApplyPendingPlayerSave(cLuxMap* map) {
+    if(mPendingPlayerSaves.empty() || mBound == 0 || !map) return;
+    cLuxPlayer* player = gpBase->mpPlayer2;
+    if(!player || !player->GetCharacterBody() || !mSession->Connected()) return;
+    const uint64_t identity = mSession->ExpectedIdentity();
+    auto match = mPendingPlayerSaves.end();
+    for(auto it = mPendingPlayerSaves.begin(); it != mPendingPlayerSaves.end(); ++it)
+        if(identity && it->identity == identity) match = it;
+    if(match == mPendingPlayerSaves.end())
+        for(auto it = mPendingPlayerSaves.begin(); it != mPendingPlayerSaves.end(); ++it)
+            if(it->id == BoundPlayerId()) match = it;
+    if(match == mPendingPlayerSaves.end()) return;
+    match->data->mData.ToPlayer(map, player);
+    if(player->IsDead()) player->SetHealth(50.0f);
+    NetLog("[NET/SAVE] Restored saved state of player " + std::to_string(match->id) + " to player " + std::to_string(BoundPlayerId()) +
+        (identity && match->identity == identity ? " (same PC)" : " (same slot)"));
+    mPendingPlayerSaves.erase(match);
+}
+// Tutti gli ospiti attesi collegati, con il mondo della mappa attuale applicato
+// e un corpo vicino all'host (punto di comparsa valido, nessuna caduta).
+bool cLuxNetwork::PartyEveryoneInWorld(int expected, std::string* detail) {
+    if(!gpBase->mpPlayer->GetCharacterBody()) return false;
+    const cVector3f host = gpBase->mpPlayer->GetCharacterBody()->GetFeetPosition();
+    int ready = 0; float farthest = 0;
+    EachLink([&](cLuxNetLink& link, uint8_t) {
+        cLuxPlayer* player = &link == static_cast<cLuxNetLink*>(this) ? gpBase->mpPlayer2 : link.mLinkPlayer;
+        if(!link.mSession || !link.mSession->Connected() || !link.mSession->IsWorldApplied(link.mEpoch) || !player || !player->GetCharacterBody()) return;
+        const float distance = (player->GetCharacterBody()->GetFeetPosition() - host).Length();
+        farthest = std::max(farthest, distance);
+        if(distance < 12) ++ready;
+    });
+    if(detail) *detail = "guests_in_world=" + std::to_string(ready) + " farthest_from_host_m=" + std::to_string(farthest);
+    return ready == expected - 1;
+}
+void cLuxNetwork::UpdatePartyCampaign(cLuxMap* map, int expected) {
+    const bool campaign = TestFlag("AMNESIA_NET_TEST_PARTY_CAMPAIGN"), maps = TestFlag("AMNESIA_NET_TEST_PARTY_MAPS");
+    if((!campaign && !maps) || !mPartyTargetsDone || mPartyStage >= 90) return;
+    const auto now = std::chrono::steady_clock::now();
+    if(!mPartyStageAt.time_since_epoch().count()) mPartyStageAt = now;
+    const float age = std::chrono::duration<float>(now - mPartyStageAt).count();
+    auto next = [&](unsigned stage) { mPartyStage = stage; mPartyStageAt = now; };
+    auto fail = [&](const std::string& why) { NetLog("[NET/TEST] FAIL party campaign " + why); mPartyStage = 99; };
+    auto guestPlayer = [&](cLuxNetLink& link) { return &link == static_cast<cLuxNetLink*>(this) ? gpBase->mpPlayer2 : link.mLinkPlayer; };
+    if(mPartyStage == 0) {
+        if(age < 4 || (!mPartyItemsPassed && age < 25)) return;
+        next(maps ? 50 : 1); mPartyMapsStart = now; return;
+    }
+    // --- Campagna: salvataggio e caricamento con lo stato di ogni ospite.
+    if(mPartyStage == 1) {
+        EachLink([&](cLuxNetLink& link, uint8_t id) {
+            cLuxPlayer* player = guestPlayer(link);
+            if(!player || !link.mSession || !link.mSession->Connected()) return;
+            player->SetTinderboxes(10 + id); player->SetHealth(50.0f + id);
+            mPartySaved[id] = {10 + id, 50.0f + id};
+        });
+        const bool loaded = gpBase->mpSaveHandler->AutoSave() && gpBase->mpSaveHandler->AutoLoad(false);
+        NetLog(std::string("[NET/TEST] Party save/load requested ") + (loaded ? "loaded=1" : "loaded=0"));
+        if(!loaded) { fail("save/load"); return; }
+        next(2); return;
+    }
+    if(mPartyStage == 2) {
+        if(!PartyEveryoneInWorld(expected)) { if(age > 60) fail("guests did not return after the load"); return; }
+        bool all = true; std::string detail;
+        EachLink([&](cLuxNetLink& link, uint8_t id) {
+            if(!mPartySaved.count(id)) return;
+            cLuxPlayer* player = guestPlayer(link);
+            const bool ok = player && player->GetTinderboxes() == mPartySaved[id].first && std::fabs(player->GetHealth() - mPartySaved[id].second) < 0.5f;
+            all = all && ok;
+            detail += " id" + std::to_string(id) + (ok ? "=kept" : "=lost") + "(tinderboxes=" + std::to_string(player ? player->GetTinderboxes() : -1) + ")";
+        });
+        NetLog(std::string("[NET/TEST] ") + (all ? "PASS" : "FAIL") + " party save/load kept every guest's own state" + detail);
+        if(!all) { mPartyStage = 99; return; }
+        gpBase->mpMapHandler->ChangeMap("01_old_archives.map", "PlayerStartArea_1", "", "");
+        NetLog("[NET/TEST] Party level change requested");
+        next(3); return;
+    }
+    if(mPartyStage == 3) {
+        std::string detail;
+        if(gpBase->mpMapHandler->GetCurrentMap() && gpBase->mpMapHandler->GetCurrentMap()->GetName() == "01_old_archives" && PartyEveryoneInWorld(expected, &detail)) {
+            NetLog("[NET/TEST] PASS party level change with every guest " + detail);
+            next(4);
+        } else if(age > 90) fail("level change " + detail);
+        return;
+    }
+    if(mPartyStage == 4 && age > 3) {
+        // Muore l'ultimo ospite: con la morte condivisa muoiono tutti e
+        // rinascono insieme al checkpoint.
+        cLuxPlayer* victim = NULL;
+        EachLink([&](cLuxNetLink& link, uint8_t) { if(link.mSession && link.mSession->Connected() && guestPlayer(link)) victim = guestPlayer(link); });
+        if(!victim) { fail("no guest to kill"); return; }
+        victim->SetHealth(0);
+        bool allDead = gpBase->mpPlayer->IsDead();
+        EachLink([&](cLuxNetLink& link, uint8_t) { cLuxPlayer* player = guestPlayer(link); if(player && link.mSession && link.mSession->Connected()) allDead = allDead && player->IsDead(); });
+        NetLog(std::string("[NET/TEST] Party death of player ") + std::to_string(CoopPlayerId(victim)) + " every_player_dead=" + (allDead ? "1" : "0"));
+        if(!allDead) { fail("shared death did not reach every player"); return; }
+        next(5); return;
+    }
+    if(mPartyStage == 5) {
+        bool allAlive = !gpBase->mpPlayer->IsDead();
+        EachLink([&](cLuxNetLink& link, uint8_t) { cLuxPlayer* player = guestPlayer(link); if(player && link.mSession && link.mSession->Connected()) allAlive = allAlive && !player->IsDead(); });
+        if(allAlive && PartyEveryoneInWorld(expected)) { NetLog("[NET/TEST] PASS party shared death and revival for every player"); mPartyStage = 90; }
+        else if(age > 40) fail("players did not revive together");
+        return;
+    }
+    // --- Mappe: tutta la campagna, una dopo l'altra.
+    static const char* campaignMaps[] = {"00_rainy_hall","01_old_archives","02_entrance_hall","03_archives","04_wine_cellar_lab","05_wine_cellar",
+        "06_distillery","07_archives_cellar","08_cellar_maze","09_back_hall","10_daniels_room","11_study","12_storage","13_machine_room","14_elevator",
+        "15_prison_north","15_prison_south","16_cistern_entrance","17_control_room","18_cistern","19_morgue","20_sewer","21_torture_nave",
+        "22_torture_chancel","23_torture_transept","24_torture_choir_east","24_torture_choir_west","25_cell_tunnels","26_torture_nave_redux",
+        "26_zimmerman_vision","27_torture_chancel_redux","28_inner_sanctum","29_orb_chamber"};
+    const size_t mapCount = sizeof(campaignMaps) / sizeof(campaignMaps[0]);
+    if(mPartyStage == 50) {
+        if(mPartyMapIndex >= mapCount) {
+            NetLog("[NET/TEST] PASS party loaded every campaign map maps=" + std::to_string(mapCount) + " players=" + std::to_string(expected) +
+                " seconds=" + std::to_string(int(std::chrono::duration<float>(now - mPartyMapsStart).count())));
+            mPartyStage = 90; return;
+        }
+        gpBase->mpMapHandler->ChangeMap(std::string(campaignMaps[mPartyMapIndex]) + ".map", "", "", "");
+        next(51); return;
+    }
+    if(mPartyStage == 51) {
+        std::string detail;
+        cLuxMap* current = gpBase->mpMapHandler->GetCurrentMap();
+        if(current && current->GetName() == campaignMaps[mPartyMapIndex] && age > 2 && PartyEveryoneInWorld(expected, &detail)) {
+            NetLog("[NET/TEST] Party map " + std::to_string(mPartyMapIndex + 1) + "/" + std::to_string(mapCount) + " " + campaignMaps[mPartyMapIndex] +
+                " players=" + std::to_string(expected) + " seconds=" + std::to_string(age) + " " + detail);
+            ++mPartyMapIndex; next(50);
+        } else if(age > 120) fail("map " + std::string(campaignMaps[mPartyMapIndex]) + " " + detail);
+    }
+}
+void cLuxNetwork::SetCapacity(int players) {
+    players = std::max(2, std::min(int(online::MaxPlayers), players));
+    if(mSession->GetRole() != online::Role::Offline) return;
+    mCapacity = players;
+}
+bool cLuxNetwork::OwnsPlayerInput(const cLuxPlayer* player) const {
+    if(mSession->GetRole() != online::Role::Host || !player) return false;
+    if(mRemotePlayer2 && player == mRemotePlayer2) return true;
+    for(size_t i = 0; i < mLinks.size(); ++i) if(i != mBound && mLinks[i].mRemotePlayer2 == player) return true;
+    return false;
+}
+void cLuxNetwork::ExtraPlayers(std::vector<cLuxPlayer*>& out) const {
+    if(IsClientReplica()) {
+        for(const auto& avatar : mExtraAvatars) if(avatar.player) out.push_back(avatar.player);
+        return;
+    }
+    for(size_t i = 0; i < mLinks.size(); ++i) if(i != mBound && mLinks[i].mLinkPlayer) out.push_back(mLinks[i].mLinkPlayer);
+}
+uint8_t cLuxNetwork::PlayerId(const cLuxPlayer* player) const {
+    if(!player || mSession->GetRole() == online::Role::Offline) return 0;
+    if(IsClientReplica()) {
+        if(!player->IsPlayer2()) return mSession->GuestPlayerId();
+        if(player == gpBase->mpPlayer2) return online::HostPlayerId;
+        for(const auto& avatar : mExtraAvatars) if(avatar.player == player) return avatar.id;
+        return 0;
+    }
+    if(!player->IsPlayer2()) return online::HostPlayerId;
+    if(player == gpBase->mpPlayer2) return BoundPlayerId();
+    for(size_t i = 0; i < mLinks.size(); ++i) if(i != mBound && mLinks[i].mLinkPlayer == player) return uint8_t(online::HostPlayerId + 1 + i);
+    return 0;
+}
+void cLuxNetwork::ForEachExtraPlayer(const std::function<void()>& fn) {
+    if(IsClientReplica()) {
+        for(auto& avatar : mExtraAvatars) {
+            if(!avatar.player) continue;
+            cLuxPlayer* bound = gpBase->mpPlayer2;
+            gpBase->mpPlayer2 = avatar.player;
+            fn();
+            avatar.player = gpBase->mpPlayer2;
+            gpBase->mpPlayer2 = bound;
+        }
+        return;
+    }
+    const size_t previous = mBound;
+    for(size_t i = 0; i < mLinks.size(); ++i) { if(i == previous) continue; Bind(i); if(gpBase->mpPlayer2) fn(); }
+    Bind(previous);
+}
+void cLuxNetwork::UpdateRemotePlayers(float timeStep) {
+    auto* handler = gpBase->mpMapHandler;
+    // Colore tenue di ogni giocatore sul suo avatar (online; in locale resta
+    // quello dello schermo diviso).
+    {
+        cLuxPlayer* all[4]; const int count = CoopPlayers(all, 4);
+        for(int i = 0; i < count; ++i) if(all[i]->GetAvatar()) all[i]->GetAvatar()->SetColor(PlayerColor(uint8_t(CoopPlayerId(all[i]))));
+    }
+    if(IsClientReplica()) {
+        if(OwnsRemotePlayer2() && gpBase->mpPlayer2) handler->UpdatePlayer2(timeStep);
+        ForEachExtraPlayer([&] { if(gpBase->mpPlayer2->GetCharacterBody()) handler->UpdatePlayer2(timeStep); });
+        return;
+    }
+    ForEachLink([&] {
+        if(OwnsRemotePlayer2() && gpBase->mpPlayer2) { ApplyRemotePlayerInput(); handler->UpdatePlayer2(timeStep); }
+    });
+}
+void cLuxNetwork::BeginMapLoad() {
+    ForEachLink([&] { mSession->BeginMapLoad(); });
+}
+void cLuxNetwork::UpdateLinkConnection() {
+    if(IsClientReplica() && mSession->PartnerLeftVoluntarily()) {
+        NetLog("[NET/CONNECTION] Host left voluntarily; returning to main menu"); Disconnect();
+    }
+    const auto connectionNow = std::chrono::steady_clock::now();
+    online::PlayerInput freshInput;
+    const bool hostRole = mSession->GetRole() == online::Role::Host;
+    if(hostRole && mSession->ReadInput(freshInput)) {
+        // Field diagnostic: input that stopped arriving for a while, i.e. a
+        // latency spike on the path or a stalled client. ReadInput already
+        // treats input older than 250 ms as missing.
+        if(mInputLeaseSeen && connectionNow - mInputLeaseAt > std::chrono::milliseconds(500))
+            NetLog("[NET/DIAG] Client input resumed after a " +
+                std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(connectionNow - mInputLeaseAt).count() + 250) +
+                " ms gap; rtt_ms=" + std::to_string(mSession->Ping()));
+        mInputLeaseSeen = true; mInputLeaseAt = connectionNow;
+    }
+    // Pause the campaign only after 3 s without client input. With 1 s, every
+    // latency spike past a second froze the whole world for both players; on
+    // resume the client saw doors, enemies and its partner seconds late and was
+    // pulled back to where the host last had it (2026-10-22 report). Between
+    // 250 ms and 3 s the host keeps simulating and P2 simply stands still.
+    const bool leasePaused = hostRole && mSession->IsWorldApplied(mEpoch) &&
+        mInputLeaseSeen && connectionNow - mInputLeaseAt > std::chrono::seconds(3);
+    if(leasePaused != mInputLeasePaused)
+        NetLog(leasePaused ? "[NET/DIAG] No client input for 3 s; campaign paused until it returns" :
+            "[NET/DIAG] Client input returned; campaign resumed");
+    mInputLeasePaused = leasePaused;
+    if(mSession->Connected()) {
+        if(mConnectionGeneration != mSession->Generation()) {
+            mConnectionGeneration = mSession->Generation();
+            mMapAnnounced = false; mAppliedJournal = false; mJournalBytes.clear();
+            mInputLeaseSeen = mInputLeasePaused = false; mPrediction.Clear(); mVerticalPrediction.Clear(); mLocalInputButtons=0;
+            mJournalTestLastEpoch = 0;
+            if(IsClientReplica()) { mEpoch = 0; mBaselineApplied = false; mAppliedInventory = false; }
+            if(mRecovering) NetLog("[NET/RECOVERY] Partner reconnected; rebuilding authoritative baseline" +
+                std::string(HostingMany() ? " player=" + std::to_string(BoundPlayerId()) + (mAbsentLogged ? " (was absent)" : "") : ""));
+            mAbsentLogged = false;
+        }
+        mEverConnected = true; mRecovering = false;
+        mMigrationHost = false; mMigrationAttempted = false;
+    } else if(mEverConnected && mSession->GetRole() != online::Role::Offline) {
+        if(mSession->PartnerLeftVoluntarily()) mInputLeaseSeen = mInputLeasePaused = false;
+        if(!mRecovering) { mRecovering = true; mRecoveryStart = connectionNow; mRetryAt = connectionNow; NetLog("[NET/RECOVERY] Connection lost; campaign paused for recovery" + std::string(HostingMany() ? " player=" + std::to_string(BoundPlayerId()) : "")); }
+        if(HostingMany() && !mAbsentLogged && (mSession->PartnerLeftVoluntarily() || connectionNow - mRecoveryStart > std::chrono::seconds(AbsentAfterSeconds()))) {
+            mAbsentLogged = true;
+            NetLog("[NET/RECOVERY] Player " + std::to_string(BoundPlayerId()) + " absent; the campaign continues for the others until they return");
+        }
+        if(IsClientReplica() && mSession->RetryAllowed() && !mSession->AttemptActive() && connectionNow >= mRetryAt) {
+            mSession->StartClient(mConnectAddress, mConnectPort, true); mRetryAt = connectionNow + std::chrono::seconds(1);
+        }
+        const auto missing = connectionNow - mRecoveryStart;
+        // Migrazione dell'host solo a due giocatori: con 3-4 due client
+        // potrebbero promuoversi insieme (due host, stati divergenti).
+        if(!MultiPlayerSession() && !mMigrationHost && !mMigrationAttempted && !mSteamBridge.Running() && mSession->RetryAllowed() && !mSession->PartnerLeftVoluntarily()) {
+            if(IsClientReplica() && missing >= std::chrono::seconds(12) && !mRecoveryCheckpoint.bytes.empty()) {
+                mMigrationAttempted = true;
+                if(!PromoteFromCheckpoint()) NetLog("[NET/RECOVERY] Promotion failed; campaign remains paused");
+            } else if(mSession->GetRole() == online::Role::Host && missing >= std::chrono::seconds(8) && mSession->CheckpointAcknowledged()) {
+                const auto address = mSession->RemoteAddress(); const auto port = mSession->RemotePort();
+                mConnectAddress = address; mConnectPort = port;
+                mSession->StartClient(address,port,true); mWasClient = true; mHadClientConnection = true;
+                mMigrationAttempted = true;
+                NetLog("[NET/RECOVERY] Former host yielded authority; reconnecting to partner");
+            }
+        }
+    }
+    if(IsClientReplica()) {
+        mWasClient = true;
+        if(mSession->Connected()) mHadClientConnection = true;
+    }
+    if(mWasClient && !IsClientReplica()) {
+        mWasClient = mHadClientConnection = false;
+        gpBase->mpEngine->GetUpdater()->BroadcastMessageToAll(eUpdateableMessage_Reset);
+        gpBase->mpInputHandler->ChangeState(eLuxInputState_MainMenu);
+        gpBase->mpEngine->GetUpdater()->SetContainer("MainMenu");
+        NetLog("[NET/CONNECTION] Client session ended; replica world unloaded");
+    }
+}
+bool cLuxNetwork::UpdateLinkPlayer(cLuxMap* map) {
+    if(!IsClientReplica()) ApplyPendingPlayerSave(map);
     if (mRemotePlayer2 && mRemotePlayer2 != gpBase->mpPlayer2) mRemotePlayer2 = NULL;
     // Save loading can rebuild an online P2 without enabling split-screen.
-    if(!mRemotePlayer2 && mSession.Connected() && gpBase->mpPlayer2 && !gpBase->mpMapHandler->GetCoopMode()) mRemotePlayer2 = gpBase->mpPlayer2;
-    if (mSession.Connected() && map &&
+    if(!mRemotePlayer2 && mSession->Connected() && gpBase->mpPlayer2 && !gpBase->mpMapHandler->GetCoopMode()) mRemotePlayer2 = gpBase->mpPlayer2;
+    if (mSession->Connected() && map &&
         gpBase->mpPlayer->GetCharacterBody()) {
         if (!gpBase->mpPlayer2 && !gpBase->mpMapHandler->GetCoopMode()) {
             gpBase->mpMapHandler->CreatePlayer2(map);
@@ -452,8 +1196,8 @@ void cLuxNetwork::Update(float timeStep) {
                 gpBase->mpMapHandler->DestroyPlayer2(map);
                 mRemotePlayer2 = NULL;
                 NetLog("[NET/PLAYER] No safe remote spawn near Player 1; closing session");
-                mSession.Stop();
-                return;
+                mSession->Close();
+                return false;
             }
             mPreviousButtons = 0;
             mObservedRemoteMovement = false;
@@ -470,12 +1214,12 @@ void cLuxNetwork::Update(float timeStep) {
             if (!IsClientReplica() && !PlaceRemotePlayer2()) {
                 gpBase->mpMapHandler->DestroyPlayer2(map);
                 mRemotePlayer2 = NULL;
-                mSession.Stop();
-                return;
+                mSession->Close();
+                return false;
             }
             mPreviousButtons = 0;
         }
-    } else if (OwnsRemotePlayer2() && mSession.GetRole() == online::Role::Offline) {
+    } else if (OwnsRemotePlayer2() && mSession->GetRole() == online::Role::Offline) {
         if (mSmokeSeconds && mRemotePlayer2->GetCharacterBody()) {
             cVector3f delta = mRemotePlayer2->GetCharacterBody()->GetFeetPosition() - mRemoteSpawnFeet;
             NetLog("[NET/TEST] P2 displacement=" + std::to_string(delta.x) + "," + std::to_string(delta.y) + "," + std::to_string(delta.z) +
@@ -487,16 +1231,158 @@ void cLuxNetwork::Update(float timeStep) {
         mPreviousButtons = 0;
         NetLog("[NET/PLAYER] Removed remote Player 2");
     }
-    if (mSmokeSeconds && std::chrono::steady_clock::now() - mSmokeStart >= std::chrono::seconds(mSmokeSeconds)) {
-        mSmokeSeconds = 0;
-        NetLog("[NET/TEST] Player sounds own_steps=" + std::to_string(mTestOwnStepSounds) + " partner_steps=" + std::to_string(mTestPartnerStepSounds));
-        NetLog("[NET/TEST] Smoke test finished; exiting cleanly");
-        mSession.CloseVoluntarily(); // QA timer completion is an intentional exit, not a simulated crash.
-        gpBase->mpEngine->Exit();
+    return true;
+}
+int CoopPlayers(cLuxPlayer** out, int max) {
+    int n = 0;
+    auto add = [&](cLuxPlayer* player) {
+        if(!player || n >= max) return;
+        for(int i = 0; i < n; ++i) if(out[i] == player) return;
+        out[n++] = player;
+    };
+    // Durante un act-as gpBase->mpPlayer è un altro giocatore: quello spostato
+    // resta nella partita.
+    add(gpBase->mpPlayer); add(cLuxPlayer::CoopGetSwappedOutPlayer()); add(gpBase->mpPlayer2);
+    if(gpBase->mpNetwork) {
+        std::vector<cLuxPlayer*> extra; gpBase->mpNetwork->ExtraPlayers(extra);
+        for(auto* player : extra) add(player);
+    }
+    return n;
+}
+int CoopPlayerId(const cLuxPlayer* player) {
+    if(!player) return 0;
+    if(gpBase->mpNetwork) { const int id = gpBase->mpNetwork->PlayerId(player); if(id) return id; }
+    return player->IsPlayer2() ? 2 : 1;
+}
+cLuxPlayer* CoopPlayerById(int id) {
+    cLuxPlayer* all[4]; const int n = CoopPlayers(all, 4);
+    for(int i = 0; i < n; ++i) if(CoopPlayerId(all[i]) == id) return all[i];
+    return NULL;
+}
+// Client: un avatar per ogni altro ospite dello snapshot (players[2..]). È un
+// cLuxPlayer come quello dell'host (P2): corpo, telecamera, lanterna e avatar
+// visibile, senza simulazione (la fisica del client è spenta), mosso dalle
+// pose interpolate come il compagno. Gli ospiti spariti vengono tolti.
+void cLuxNetwork::UpdateExtraAvatars(cLuxMap* map, const online::Snapshot& shown) {
+    if(!map) return;
+    for(auto it = mExtraAvatars.begin(); it != mExtraAvatars.end();) {
+        if(!it->player) { it = mExtraAvatars.erase(it); continue; }
+        if(shown.IndexOf(it->id) >= 2) { ++it; continue; }
+        cLuxPlayer* bound = gpBase->mpPlayer2;
+        gpBase->mpPlayer2 = it->player;
+        gpBase->mpMapHandler->DestroyPlayer2(map);
+        gpBase->mpPlayer2 = bound;
+        mCameraFeetExtra.erase(it->player);
+        NetLog("[NET/PLAYER] Removed avatar of player " + std::to_string(it->id));
+        it = mExtraAvatars.erase(it);
+    }
+    for(int i = 2; i < int(shown.playerCount); ++i) {
+        const auto& state = shown.players[i];
+        if(state.id == mSession->GuestPlayerId()) continue;
+        ExtraAvatar* avatar = NULL;
+        for(auto& existing : mExtraAvatars) if(existing.id == state.id) avatar = &existing;
+        cLuxPlayer* bound = gpBase->mpPlayer2;
+        if(!avatar) {
+            gpBase->mpPlayer2 = NULL;
+            gpBase->mpMapHandler->CreatePlayer2(map);
+            ExtraAvatar created; created.id = state.id; created.player = gpBase->mpPlayer2;
+            gpBase->mpPlayer2 = bound;
+            if(!created.player) continue;
+            mExtraAvatars.push_back(created); avatar = &mExtraAvatars.back();
+            NetLog("[NET/PLAYER] Created avatar of player " + std::to_string(state.id) + " in replica world");
+        } else if(!avatar->player->GetCharacterBody()) {
+            // Mappa nuova: il corpo è rimasto nel mondo precedente.
+            gpBase->mpPlayer2 = avatar->player;
+            avatar->player->CreateWorldEntities(map);
+            avatar->player->OnMapEnter(map);
+            avatar->player->ReenterCurrentMoveState();
+            gpBase->mpPlayer2 = bound;
+        }
+        ApplyReplica(avatar->player, state, false);
     }
 }
 bool cLuxNetwork::OwnsRemotePlayer2() const {
     return mRemotePlayer2 && mRemotePlayer2 == gpBase->mpPlayer2;
+}
+void cLuxNetwork::UpdateLobbyTest() {
+    if(!mSmokeSeconds || !TestFlag("AMNESIA_NET_TEST_LOBBY") || mLobbyTestStage >= 90) return;
+    const int expected = std::max(2, std::min(int(online::MaxPlayers), std::atoi(std::getenv("AMNESIA_NET_PLAYERS") ? std::getenv("AMNESIA_NET_PLAYERS") : "2")));
+    const auto now = std::chrono::steady_clock::now();
+    if(!mLobbyTestAt.time_since_epoch().count()) mLobbyTestAt = now;
+    const float age = std::chrono::duration<float>(now - mLobbyTestAt).count();
+    auto* menu = gpBase->mpMainMenu;
+    auto press = [&](const char* name) {
+        auto* widget = menu ? menu->GetSet()->GetWidgetFromName(name) : NULL;
+        return widget && widget->IsEnabled() && widget->ProcessMessage(eGuiMessage_ButtonPressed, cGuiMessageData(0));
+    };
+    auto names = [&]() {
+        std::string text;
+        for(const auto& entry : Roster()) text += " " + std::to_string(entry.id) + ":" + (entry.name.empty() ? "-" : entry.name) +
+            (entry.connected ? (entry.ready ? "/ready" : "/not_ready") : "/away");
+        return text;
+    };
+    auto fail = [&](const std::string& why) { NetLog("[NET/TEST] FAIL lobby " + why); mLobbyTestStage = 99; };
+    if(std::chrono::duration<float>(now - mSmokeStart).count() > float(mSmokeSeconds) - 3 && mLobbyTestStage < 90) { fail("timeout at stage " + std::to_string(mLobbyTestStage) + names()); return; }
+    if(mSession->GetRole() == online::Role::Host) {
+        if(mLobbyTestStage == 0 && menu && !gpBase->mpMapHandler->MapIsLoaded()) { menu->SetWindowActive(eLuxMainMenuWindow_Online); mLobbyTestStage = 1; return; }
+        if(mLobbyTestStage == 1 && ConnectedPlayers() == expected) {
+            std::string why;
+            if(StartAllowed(false, why)) { fail("start allowed before everyone was ready"); return; }
+            NetLog("[NET/TEST] Lobby host sees players=" + std::to_string(expected) + names() + "; start refused while not ready");
+            if(const char* shot = std::getenv("AMNESIA_QA_LOBBY_SHOT")) {
+                cBitmap* bitmap = gpBase->mpEngine->GetGraphics()->GetLowLevel()->CopyFrameBufferToBitmap();
+                if(bitmap) { gpBase->mpEngine->GetResources()->GetBitmapLoaderHandler()->SaveBitmap(bitmap, cString::To16Char(shot), 0); hplDelete(bitmap); NetLog(std::string("[NET/TEST] Lobby screenshot saved ") + shot); }
+            }
+            mLobbyTestStage = 2; mLobbyTestAt = now; return;
+        }
+        if(mLobbyTestStage == 2 && age > 2) {
+            if(expected >= 3) {
+                Kick(uint8_t(expected));
+                NetLog("[NET/TEST] Lobby host removed player " + std::to_string(expected));
+            }
+            mLobbyTestStage = 3; mLobbyTestAt = now; return;
+        }
+        if(mLobbyTestStage == 3 && age > 3) {
+            const int remaining = expected >= 3 ? expected - 1 : expected;
+            if(ConnectedPlayers() != remaining) return;
+            bool guestsReady = true;
+            AnyLink([&](const cLuxNetLink& link) { if(link.mSession && link.mSession->Connected()) guestsReady = guestsReady && link.mSession->RemoteReady(); return false; });
+            if(!guestsReady) return;
+            // Come un giocatore: prima Pronto, poi (aggiornata la finestra) Nuova campagna.
+            if(!LocalReady()) { if(!press("OnlineReady")) fail("host ready button unavailable"); mLobbyTestAt = now; return; }
+            std::string why;
+            if(!StartAllowed(false, why) || age < 0.5f) return;
+            if(!press("OnlineNewCampaign")) { if(age > 5) fail("new campaign button unavailable"); return; }
+            NetLog("[NET/TEST] Lobby host starts the campaign players=" + std::to_string(remaining) + names());
+            mLobbyTestStage = 4; mLobbyTestAt = now; return;
+        }
+        if(mLobbyTestStage == 4 && gpBase->mpMapHandler->MapIsLoaded()) {
+            int inGame = 0;
+            AnyLink([&](const cLuxNetLink& link) { if(link.mSession && link.mSession->Connected() && link.mSession->IsWorldApplied(link.mEpoch)) ++inGame; return false; });
+            if(inGame + 1 != (expected >= 3 ? expected - 1 : expected)) return;
+            NetLog("[NET/TEST] PASS lobby host players=" + std::to_string(inGame + 1) + " map=" + gpBase->mpMapHandler->GetCurrentMap()->GetName());
+            mLobbyTestStage = 90;
+        }
+        return;
+    }
+    if(!IsClientReplica() && !mSession->Kicked()) return;
+    if(mSession->Kicked()) {
+        if(mLobbyTestStage < 90) { NetLog("[NET/TEST] PASS lobby client removed by the host; status: " + ConnectionStatus()); mLobbyTestStage = 90; }
+        return;
+    }
+    if(mLobbyTestStage == 0 && mSession->Connected() && int(Roster().size()) == expected) {
+        if(menu) menu->SetWindowActive(eLuxMainMenuWindow_Online);
+        NetLog("[NET/TEST] Lobby client id=" + std::to_string(mSession->GuestPlayerId()) + " sees" + names());
+        mLobbyTestStage = 1; mLobbyTestAt = now; return;
+    }
+    if(mLobbyTestStage == 1 && age > 1) {
+        if(!LocalReady() && !press("OnlineReady")) { fail("client ready button unavailable"); return; }
+        mLobbyTestStage = 2; return;
+    }
+    if(mLobbyTestStage == 2 && gpBase->mpMapHandler->MapIsLoaded() && mBaselineApplied && mSession->IsWorldApplied(mEpoch)) {
+        NetLog("[NET/TEST] PASS lobby client id=" + std::to_string(mSession->GuestPlayerId()) + " joined the campaign map=" + gpBase->mpMapHandler->GetCurrentMap()->GetName() + names());
+        mLobbyTestStage = 90;
+    }
 }
 void cLuxNetwork::UpdateMenuTest() {
     if(!mSmokeSeconds || !TestFlag("AMNESIA_NET_TEST_MENU") || mMenuTestStage >= 9) return;
@@ -511,9 +1397,9 @@ void cLuxNetwork::UpdateMenuTest() {
     auto* mapHandler = gpBase->mpMapHandler;
     auto* menu = gpBase->mpMainMenu;
     if(mMenuTestStage == 0) {
-        if(!mSession.Connected() || !mapHandler->MapIsLoaded() || !(client ? mBaselineApplied : mBaselineSent) ||
+        if(!mSession->Connected() || !mapHandler->MapIsLoaded() || !(client ? mBaselineApplied : mBaselineSent) ||
             std::chrono::duration<float>(now-mSmokeStart).count() < 5 ||
-            (client ? mRecoveryCheckpoint.bytes.empty() : !mSession.CheckpointAcknowledged())) return;
+            (client ? mRecoveryCheckpoint.bytes.empty() : !mSession->CheckpointAcknowledged())) return;
         gpBase->mpEffectHandler->GetImageTrail()->FadeTo(1.8f,100);
         gpBase->mpEffectHandler->GetRadialBlur()->FadeTo(0.12f,100);
         mMenuTestStage = 1; mMenuTestAt = now; return;
@@ -548,11 +1434,11 @@ void cLuxNetwork::UpdateMenuTest() {
         menu->ExitMenu(eLuxMainMenuExit_QuitToMenu);
         mMenuTestStage = 4; return;
     }
-    if(mMenuTestStage == 4 && mSession.GetRole() == online::Role::Offline && !mapHandler->MapIsLoaded()) {
+    if(mMenuTestStage == 4 && mSession->GetRole() == online::Role::Offline && !mapHandler->MapIsLoaded()) {
         mMenuTestAt = now; mMenuTestStage = 5; return;
     }
     if(mMenuTestStage == 5) {
-        if(mSession.GetRole() != online::Role::Offline || mapHandler->MapIsLoaded() || gpBase->mpEngine->GetUpdater()->GetCurrentContainerName() != "MainMenu") {
+        if(mSession->GetRole() != online::Role::Offline || mapHandler->MapIsLoaded() || gpBase->mpEngine->GetUpdater()->GetCurrentContainerName() != "MainMenu") {
             fail("exit returned to match automatically"); return;
         }
         if(age < (mMenuTestExits ? 2 : 10)) return;
@@ -567,14 +1453,14 @@ void cLuxNetwork::UpdateMenuTest() {
         }
         mMenuTestStage = 7; mMenuTestAt = now; return;
     }
-    if(mMenuTestStage == 7 && mSession.Connected() && mBaselineApplied && mapHandler->MapIsLoaded()) {
+    if(mMenuTestStage == 7 && mSession->Connected() && mBaselineApplied && mapHandler->MapIsLoaded()) {
         NetLog("[NET/TEST] Reconnect button restored complete campaign baseline");
         if(++mMenuTestExits < 2) {
             gpBase->mpEngine->GetUpdater()->SetContainer("MainMenu");
             menu->ExitMenu(eLuxMainMenuExit_QuitAndSave); mMenuTestStage = 4;
         } else { mMenuTestStage = 9; NetLog("[NET/TEST] Online menu exit/reconnect regression completed"); }
     }
-    if(!client && mMenuTestStage == 8 && mSession.Generation() >= 3 && mBaselineSent) {
+    if(!client && mMenuTestStage == 8 && mSession->Generation() >= 3 && mBaselineSent) {
         mMenuTestStage = 9; NetLog("[NET/TEST] Online menu exit/reconnect regression completed");
     }
 }
@@ -582,7 +1468,7 @@ void cLuxNetwork::UpdateCampaignStartTest() {
     if(!mSmokeSeconds || !TestFlag("AMNESIA_NET_TEST_CAMPAIGN_START")) return;
     auto* map = gpBase->mpMapHandler->GetCurrentMap();
     const float age = std::chrono::duration<float>(std::chrono::steady_clock::now()-mSmokeStart).count();
-    if(mCampaignStartTestStage == 0 && !IsClientReplica() && mSession.LobbyReady() && !map && age > 12) {
+    if(mCampaignStartTestStage == 0 && !IsClientReplica() && mSession->LobbyReady() && !map && age > 12) {
         auto* menu = gpBase->mpMainMenu;
         menu->SetWindowActive(eLuxMainMenuWindow_Online);
         auto* button = menu->GetSet()->GetWidgetFromName("OnlineNewCampaign");
@@ -592,7 +1478,7 @@ void cLuxNetwork::UpdateCampaignStartTest() {
         mCampaignStartTestStage = 1;
         NetLog("[NET/TEST] Campaign started through online lobby new campaign button");
     }
-    if(!map || !mSession.IsWorldApplied(mEpoch)) return;
+    if(!map || !mSession->IsWorldApplied(mEpoch)) return;
     if(!mTestStartingOilObserved) {
         const bool full = gpBase->mpPlayer->GetLampOil() > 99.99f &&
             (IsClientReplica() || (gpBase->mpPlayer2 && gpBase->mpPlayer2->GetLampOil() > 99.99f));
@@ -786,7 +1672,7 @@ struct NativeStepper {
             cVector3f push;
             floorMissing = !world->CheckShapeWorldCollision(&push, body->GetCurrentShape(),
                 cMath::MatrixTranslate(start.mvPosition - cVector3f(0, 0.06f, 0)), body->GetCurrentBody(), false, true, NULL, true, 0,
-                eFlagBit_All, false, body->GetIgnoreBody());
+                eFlagBit_All, false, body->GetIgnoreBody(), body->GetIgnoreBodies());
         }
     }
     online::PredictedPosition Step(const online::PlayerInput& input, float dt) {
@@ -837,6 +1723,7 @@ struct NativeStepper {
     void End() { body->SetPredicting(false); body->SetPredictionState(saved); }
 };
 void cLuxNetwork::Reset() {
+    ForEachLink([&] {
     mRemotePlayer2 = NULL; mPreviousButtons = 0;
     mInputAccumulator = 0;
     mPendingLookYaw = mPendingLookPitch = 0; mHasLookSequence = false;
@@ -858,9 +1745,11 @@ void cLuxNetwork::Reset() {
     mClientDead = false; mHasClientLife = false; mHasHostLife = false;
     mSnapshotAccumulator = mSnapshotBackupAccumulator = mWorldReplicationAccumulator = 0;
     mSnapshotGapTotalMs = mSnapshotGapMaxMs = 0; mSnapshotGapSamples = 0;
+    });
+
 }
 void cLuxNetwork::SendLocalInput(online::PlayerInput input, float timeStep) {
-    if(!mSession.Connected()) { mPrediction.Clear(); mVerticalPrediction.Clear(); mLocalInputButtons=0; return; }
+    if(!mSession->Connected()) { mPrediction.Clear(); mVerticalPrediction.Clear(); mLocalInputButtons=0; return; }
     if (IsClientReplica() && (!mEpoch || !mReceivedSnapshot || !mBaselineApplied)) return;
     // AMNESIA_NET_TEST_INPUT_GAP: a 2 s gap must not pause the host; a 4 s gap must.
     if(IsClientReplica() && mSmokeSeconds && TestFlag("AMNESIA_NET_TEST_INPUT_GAP")) {
@@ -949,7 +1838,8 @@ void cLuxNetwork::SendLocalInput(online::PlayerInput input, float timeStep) {
         const float seconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - mSmokeStart).count();
         input.yaw = int16_t(std::sin(seconds * 1.5f) * 3000); input.pitch = 0;
         gpBase->mpPlayer->GetCamera()->SetYaw(input.yaw / 1000.0f);
-        iLuxEntity* item = gpBase->mpMapHandler->GetCurrentMap()->GetEntityByName("online_test_tinderbox");
+        iLuxEntity* item = gpBase->mpMapHandler->GetCurrentMap()->GetEntityByName("online_party_item_" + std::to_string(mSession->GuestPlayerId()));
+        if(!item) item = gpBase->mpMapHandler->GetCurrentMap()->GetEntityByName("online_test_tinderbox");
         if(item && item->GetEntityType() == eLuxEntityType_Prop) {
             iLuxProp* prop = static_cast<iLuxProp*>(item);
             if(prop->GetBodyNum()) {
@@ -965,17 +1855,18 @@ void cLuxNetwork::SendLocalInput(online::PlayerInput input, float timeStep) {
         }
     }
     if(IsClientReplica() && mTestMovement && TestFlag("AMNESIA_NET_TEST_PREDICTION")) mPrediction.Push(input,timeStep);
-    mSession.SendInput(input);
+    mSession->SendInput(input);
 }
 void cLuxNetwork::OnExit() {
     if(IsClientReplica() && mSnapshotGapSamples)
         NetLog("[NET/STATS] Player state intervals average_ms=" + std::to_string(mSnapshotGapTotalMs/mSnapshotGapSamples) +
             " max_ms=" + std::to_string(mSnapshotGapMaxMs) + " samples=" + std::to_string(mSnapshotGapSamples) + " final_window=1");
-    mSession.Stop();
+    StopTransport();
+    mSession->Stop();
     gpBase->mpEngine->SetWaitIfAppOutOfFocus(mOriginalFocusWait);
 }
 bool cLuxNetwork::ApplyRemotePlayerInput() {
-    if (mSession.GetRole() != online::Role::Host) return false;
+    if (mSession->GetRole() != online::Role::Host) return false;
     // Host networking owns the P2 input slot, including before/after connection.
     cLuxPlayer* player = gpBase->mpPlayer2;
     if (!player || !player->GetCharacterBody()) { mPreviousButtons = 0; return true; }
@@ -983,7 +1874,7 @@ bool cLuxNetwork::ApplyRemotePlayerInput() {
     // Un comando in coda per tick (protocollo 17); `repeated` ripete il
     // precedente mentre il buffer contro il jitter si riempie.
     online::PlayerInput input; bool repeated = false;
-    const bool hasInput = !WaitingForMap() && !SharedIntroView() && (LegacyInput() ? mSession.ReadInput(input) : mSession.NextInput(input, repeated));
+    const bool hasInput = !WaitingForMap() && !SharedIntroView() && (LegacyInput() ? mSession->ReadInput(input) : mSession->NextInput(input, repeated));
     const bool active = hasInput && player->IsActive() && !player->IsDead();
     ReportInputQueue(hasInput, repeated);
     // Tick senza il comando del client (rete in ritardo): il mouse non si è
@@ -1021,7 +1912,7 @@ bool cLuxNetwork::ApplyRemotePlayerInput() {
         // arrivo, così entrambi sono simulati e lo snapshot conferma il più
         // recente (come in Penumbra).
         online::PlayerInput extra;
-        if(!LegacyInput() && !repeated && mSession.CatchUpInput(extra)) {
+        if(!LegacyInput() && !repeated && mSession->CatchUpInput(extra)) {
             apply(input);
             // Un tocco di Spazio lungo un solo comando non va perso.
             if ((input.buttons ^ mPreviousButtons) & 1) player->Jump((input.buttons & 1) != 0);
@@ -1038,7 +1929,7 @@ bool cLuxNetwork::ApplyRemotePlayerInput() {
     // Le azioni aspettano il comando di movimento in cui sono avvenute (vedi
     // ActionRequest::inputSequence), al più 0,5 s; nell'invio della 0.5.1
     // si applicano subito.
-    { online::ActionRequest received; while(mSession.ReadAction(received)) mDeferredActions.push_back({received, std::chrono::steady_clock::now()}); }
+    { online::ActionRequest received; while(mSession->ReadAction(received)) mDeferredActions.push_back({received, std::chrono::steady_clock::now()}); }
     const auto actionNow = std::chrono::steady_clock::now();
     online::ActionRequest action;
     while(!mDeferredActions.empty()) {
@@ -1087,7 +1978,8 @@ bool cLuxNetwork::ApplyRemotePlayerInput() {
             action.action == online::PlayerAction::Lantern ? eLuxPlayerAction_Lantern :
             action.action == online::PlayerAction::Ignite ? eLuxPlayerAction_Ignite : eLuxPlayerAction_Attack;
         player->DoAction(type, action.pressed);
-        if(action.action == online::PlayerAction::Interact && action.pressed) mReplicateWorldNow = true;
+        // Tutti gli ospiti vedono subito l'effetto, non solo il primo servito.
+        if(action.action == online::PlayerAction::Interact && action.pressed) EachLink([](cLuxNetLink& link, uint8_t) { link.mReplicateNow = true; });
         if(action.action == online::PlayerAction::Lantern && action.pressed)
             NetLog("[NET/LANTERN] Remote intent applied: active=" + std::to_string(player->GetHelperLantern()->IsActive()) +
                 " oil=" + std::to_string(player->GetLampOil()) + " item=" +
@@ -1102,7 +1994,7 @@ bool cLuxNetwork::ApplyRemotePlayerInput() {
 // (host e client, stessa direzione) per confrontare la qualità del client.
 void cLuxNetwork::UpdateGameShot() {
     const char* path = std::getenv("AMNESIA_QA_GAME_SHOT");
-    if(!path || mGameShotDone || !gpBase->mpMapHandler->MapIsLoaded() || !mSession.Connected()) return;
+    if(!path || mGameShotDone || !gpBase->mpMapHandler->MapIsLoaded() || !mSession->Connected()) return;
     if(IsClientReplica() ? !mBaselineApplied : !mBaselineSent) return;
     const auto now = std::chrono::steady_clock::now();
     if(!mGameShotAt.time_since_epoch().count()) { mGameShotAt = now; return; }
@@ -1137,32 +2029,37 @@ static bool SendablePresentation(online::Presentation event) { event.epoch = 1; 
 bool cLuxNetwork::RoutePlayerSound(const tString& sound, eSoundEntryType type, float volume) {
     static const bool disabled = std::getenv("AMNESIA_NET_NO_SOUND_ROUTING") != NULL; // solo per i confronti
     if(disabled) return false;
-    if(mSession.GetRole() != online::Role::Host || !mSoundOwner || !HasNetworkPlayers() || !mSoundOwner->GetCharacterBody()) return false;
+    if(mSession->GetRole() != online::Role::Host || !mSoundOwner || !HasNetworkPlayers() || !mSoundOwner->GetCharacterBody()) return false;
     const cVector3f feet = mSoundOwner->GetCharacterBody()->GetFeetPosition();
-    online::Presentation event; event.kind = online::PresentationKind::GuiSound; event.target = 2;
-    event.text[0] = sound; event.values[0] = int32_t(std::max(0.0f, std::min(10.0f, volume)) * 1000);
-    const bool connected = mSession.IsWorldApplied(mEpoch);
-    if(OwnsPlayerInput(mSoundOwner)) {
-        // Suono del giocatore del client: lo sente lui, l'host nel mondo.
-        if(connected && SendablePresentation(event)) mPendingPlayerSounds.push_back(event);
+    online::Presentation gui; gui.kind = online::PresentationKind::GuiSound;
+    gui.text[0] = sound; gui.values[0] = int32_t(std::max(0.0f, std::min(10.0f, volume)) * 1000);
+    // Posizione come testo: i valori di GuiSound non possono essere negativi.
+    online::Presentation world = gui; char position[96];
+    std::snprintf(position, sizeof(position), "%.3f %.3f %.3f", feet.x, feet.y, feet.z);
+    world.text[1] = position; world.values[4] = 1;
+    const uint8_t owner = PlayerId(mSoundOwner);
+    const bool guestSound = OwnsPlayerInput(mSoundOwner);
+    // Il suono di un ospite lo sente lui (GUI); host e altri ospiti nel mondo.
+    // Quello dell'host lo suona l'host; gli ospiti lo sentono nel mondo.
+    EachLink([&](cLuxNetLink& link, uint8_t id) {
+        if(!link.mSession || !link.mSession->IsWorldApplied(link.mEpoch)) return;
+        if(guestSound && id == owner) { gui.target = id; if(SendablePresentation(gui)) link.mPendingPlayerSounds.push_back(gui); }
+        else if(type == eSoundEntryType_World) { world.target = id; if(SendablePresentation(world)) link.mPendingPlayerSounds.push_back(world); }
+    });
+    if(guestSound) {
         if(type == eSoundEntryType_World) PlayWorldSound(sound, feet, volume);
         return true;
-    }
-    // Suono del giocatore dell'host: lo suona l'host; il client lo sente nel mondo.
-    if(type == eSoundEntryType_World && connected) {
-        // Posizione come testo: i valori di GuiSound non possono essere negativi.
-        char position[96];
-        std::snprintf(position, sizeof(position), "%.3f %.3f %.3f", feet.x, feet.y, feet.z);
-        event.text[1] = position; event.values[4] = 1;
-        if(SendablePresentation(event)) mPendingPlayerSounds.push_back(event);
     }
     return false;
 }
 void cLuxNetwork::ShareMapChangeSounds(const tString& startSound, const tString& endSound) {
-    if(mSession.GetRole() != online::Role::Host || !HasNetworkPlayers() || !mSession.IsWorldApplied(mEpoch)) return;
-    online::Presentation event; event.kind = online::PresentationKind::GuiSound; event.target = 2; event.values[0] = 1000;
-    if(!startSound.empty()) { event.text[0] = startSound; mPendingPlayerSounds.push_back(event); }
-    if(!endSound.empty()) { event.text[0] = endSound; event.values[5] = 1; mPendingPlayerSounds.push_back(event); }
+    if(mSession->GetRole() != online::Role::Host || !HasNetworkPlayers()) return;
+    EachLink([&](cLuxNetLink& link, uint8_t id) {
+        if(!link.mSession || !link.mSession->IsWorldApplied(link.mEpoch)) return;
+        online::Presentation event; event.kind = online::PresentationKind::GuiSound; event.target = id; event.values[0] = 1000;
+        if(!startSound.empty()) { event.text[0] = startSound; link.mPendingPlayerSounds.push_back(event); }
+        if(!endSound.empty()) { event.text[0] = endSound; event.values[5] = 1; link.mPendingPlayerSounds.push_back(event); }
+    });
 }
 void cLuxNetwork::PlayWorldSound(const tString& sound, const cVector3f& position, float volume) {
     cLuxMap* map = gpBase->mpMapHandler->GetCurrentMap();
@@ -1172,7 +2069,7 @@ void cLuxNetwork::PlayWorldSound(const tString& sound, const cVector3f& position
     if(!entity) return;
     entity->SetPosition(position + cVector3f(0, 0.1f, 0));
     if(volume < 0.999f) entity->SetVolume(entity->GetVolume() * volume);
-    if(mSession.GetRole() == online::Role::Host && sound.compare(0, 5, "step_") == 0) ++mTestPartnerStepSounds;
+    if(mSession->GetRole() == online::Role::Host && sound.compare(0, 5, "step_") == 0) ++mTestPartnerStepSounds;
 }
 bool cLuxNetwork::LegacyCamera() {
     static const bool legacy = [] { const char* v = std::getenv("AMNESIA_NET_CAMERA"); return v && std::string(v) == "legacy"; }();
@@ -1218,7 +2115,7 @@ void cLuxNetwork::ReportPrediction(float error) {
     NetLog(std::string("[NET/PREDICTION] input=") + (LegacyInput() ? "legacy" : "queue") + " model=" + (KinematicPrediction() ? "kinematic" : "native") + " poses=" + std::to_string(mCorrectionPoses) +
         " over_2cm=" + std::to_string(mCorrectionsOver2cm) + " over_10cm=" + std::to_string(mCorrectionsOver10cm) +
         " mean_cm=" + std::to_string(mCorrectionPoses ? 100.0f * mCorrectionSum / mCorrectionPoses : 0.0f) +
-        " max_cm=" + std::to_string(100.0f * mCorrectionMax) + " rtt_ms=" + std::to_string(mSession.Ping()));
+        " max_cm=" + std::to_string(100.0f * mCorrectionMax) + " rtt_ms=" + std::to_string(mSession->Ping()));
     mCorrectionPoses = mCorrectionsOver2cm = mCorrectionsOver10cm = 0; mCorrectionSum = mCorrectionMax = 0; mCorrectionReportAt = now;
 }
 // Host: statistiche della coda dei comandi del client ogni 5 s.
@@ -1227,13 +2124,13 @@ void cLuxNetwork::ReportInputQueue(bool hasInput, bool repeated) {
     const auto now = std::chrono::steady_clock::now();
     if(!mInputQueueReportAt.time_since_epoch().count()) mInputQueueReportAt = now;
     if(now - mInputQueueReportAt < std::chrono::seconds(5)) return;
-    const auto stats = mSession.TakeInputStats();
+    const auto stats = mSession->TakeInputStats();
     if(mInputNewTicks || mInputReusedTicks)
         NetLog("[NET/INPUT] new_ticks=" + std::to_string(mInputNewTicks) + " reused_ticks=" + std::to_string(mInputReusedTicks) +
             " idle_ticks=" + std::to_string(mInputIdleTicks) + " starvations=" + std::to_string(stats.starvations) +
             " dropped=" + std::to_string(stats.dropped) + " lost=" + std::to_string(stats.lost) + " caught_up=" + std::to_string(mInputCaughtUp) +
-            " queue_target=" + std::to_string(mSession.InputQueueTarget()) + " queue_depth=" + std::to_string(mSession.InputQueueDepth()) +
-            " rtt_ms=" + std::to_string(mSession.Ping()));
+            " queue_target=" + std::to_string(mSession->InputQueueTarget()) + " queue_depth=" + std::to_string(mSession->InputQueueDepth()) +
+            " rtt_ms=" + std::to_string(mSession->Ping()));
     mInputNewTicks = mInputReusedTicks = mInputIdleTicks = mInputCaughtUp = 0; mInputQueueReportAt = now;
 }
 void cLuxNetwork::SendLocalAction(online::PlayerAction action, bool pressed) {
@@ -1243,73 +2140,95 @@ void cLuxNetwork::SendLocalAction(online::PlayerAction action, bool pressed) {
     // Le azioni partono dopo SendLocalInput: il comando di questo tick è già
     // mInputSequence (con +1 l'host aspettava un tick in più).
     request.inputSequence = mInputSequence;
-    request.action = action; request.pressed = pressed; mSession.SendAction(request);
+    request.action = action; request.pressed = pressed; mSession->SendAction(request);
 }
 void cLuxNetwork::SendInventoryAction(online::PlayerAction action, const std::string& item, const std::string& secondItem) {
     if(!IsClientReplica() || !mReceivedSnapshot || !mBaselineApplied || mClientSharedIntro) return;
     if(mClientDead) return;
     online::ActionRequest request; request.epoch = mEpoch; request.sequence = ++mActionSequence;
     request.inputSequence = mInputSequence;
-    request.action = action; request.pressed = true; request.item = item; request.secondItem = secondItem; mSession.SendAction(request);
+    request.action = action; request.pressed = true; request.item = item; request.secondItem = secondItem; mSession->SendAction(request);
 }
 void cLuxNetwork::OnGameStart() {
-    if(mSession.GetRole() != online::Role::Host) return;
+    if(mSession->GetRole() != online::Role::Host) return;
     // Runs after native OnStart/OnEnter, including Rainy Hall's SetLampOil(0).
     // Save load, reconnect and later map transitions do not invoke OnGameStart.
     gpBase->mpPlayer->SetLampOil(100);
-    mFillRemoteStartingOil = gpBase->mpPlayer2 == NULL;
-    if(gpBase->mpPlayer2) gpBase->mpPlayer2->SetLampOil(100);
+    EachLink([&](cLuxNetLink& link, uint8_t) {
+        cLuxPlayer* player = &link == static_cast<cLuxNetLink*>(this) ? gpBase->mpPlayer2 : link.mLinkPlayer;
+        link.mFillRemoteStartingOil = player == NULL;
+        if(player) player->SetLampOil(100);
+    });
     NetLog("[NET/LANTERN] New campaign host starts with oil=100");
 }
 void cLuxNetwork::OnMapEnter(cLuxMap*) {
-    if(mSession.GetRole() == online::Role::Host) { mMapAnnounced = false; mPendingPresentation.clear(); }
+    if(mSession->GetRole() == online::Role::Host) EachLink([](cLuxNetLink& link, uint8_t) { link.mMapAnnounced = false; link.mPendingPresentation.clear(); });
 }
 void cLuxNetwork::QueuePresentation(online::Presentation event) {
-    if(mSession.GetRole() != online::Role::Host || event.target == 1) return;
+    if(mSession->GetRole() != online::Role::Host || event.target == 1) return;
+    // 2 = "il giocatore remoto" per il codice nato a due giocatori: quello
+    // legato in questo momento (l'ospite che sta agendo).
+    if(event.target == 2) event.target = BoundPlayerId();
     event.epoch = 1; // The current map epoch is assigned only when the event is sent.
-    if(online::EncodePresentation(event).empty()) { NetLog("[NET/STATE] Unsupported story event; closing session"); mSession.Stop(); return; }
-    if(mPendingPresentation.size() >= 512) { NetLog("[NET/STATE] Presentation queue exceeded; closing session"); mSession.Stop(); return; }
-    mPendingPresentation.push_back(std::move(event));
+    if(online::EncodePresentation(event).empty()) { NetLog("[NET/STATE] Unsupported story event; closing session"); mSession->Close(); return; }
+    EachLink([&](cLuxNetLink& link, uint8_t id) {
+        if(!link.mSession || (event.target && event.target != id)) return;
+        if(link.mPendingPresentation.size() >= 512) { NetLog("[NET/STATE] Presentation queue exceeded; closing session player=" + std::to_string(id)); link.mSession->Close(); return; }
+        link.mPendingPresentation.push_back(event);
+    });
 }
 void cLuxNetwork::MusicChanged(int priority, float fadeTime) {
-    if(mSession.GetRole() == online::Role::Host) mMusicFadeTimes[priority] = std::max(0.0f, fadeTime);
+    if(mSession->GetRole() == online::Role::Host) mMusicFadeTimes[priority] = std::max(0.0f, fadeTime);
 }
 void cLuxNetwork::HostLoadScreenShown() {
-    if(mSession.GetRole() != online::Role::Host || !mSession.Connected() || !HasNetworkPlayers()) return;
+    if(mSession->GetRole() != online::Role::Host || !mSession->Connected() || !HasNetworkPlayers()) return;
     online::LoadScreenInfo info; info.kind = 1;
     info.category = gpBase->mpLoadScreenHandler->GetLoadTextCat();
     info.entry = gpBase->mpLoadScreenHandler->GetCurrentGameScreenTextEntry();
     info.image = gpBase->mpLoadScreenHandler->GetCurrentGameScreenImage();
-    mHostLoadScreenPending = mSession.SendLoadScreen(info);
-    NetLog("[NET/MAP] Load screen shared: " + std::to_string(mHostLoadScreenPending) + " entry=" + info.entry + " image=" + info.image);
+    EachLink([&](cLuxNetLink& link, uint8_t id) {
+        link.mHostLoadScreenPending = link.mSession && link.mSession->Connected() && link.mSession->SendLoadScreen(info);
+        NetLog("[NET/MAP] Load screen shared: " + std::to_string(link.mHostLoadScreenPending) + " player=" + std::to_string(id) + " entry=" + info.entry + " image=" + info.image);
+    });
 }
 bool cLuxNetwork::HoldLoadScreen() const {
     // Host: finché il client non ha applicato il nuovo mondo (barriera di
     // caricamento); il tempo di lettura della citazione scorre intanto.
-    if(mSession.GetRole() == online::Role::Host)
-        return mHostLoadScreenPending && mSession.Connected() && HasNetworkPlayers() && (mSession.Loading() || WaitingForMap());
+    if(mSession->GetRole() == online::Role::Host)
+        return HasNetworkPlayers() && AnyLink([](const cLuxNetLink& link) { return link.mHostLoadScreenPending && link.mSession && link.mSession->Connected() && link.mSession->Loading(); }) ||
+            (AnyLink([](const cLuxNetLink& link) { return link.mHostLoadScreenPending; }) && WaitingForMap());
     // Client: finché l'host non dà la chiusura (al più 2 minuti, o fino a una disconnessione).
     if(IsClientReplica() && mClientLoadScreen)
-        return !mClientLoadScreenReleased && mSession.Connected() &&
+        return !mClientLoadScreenReleased && mSession->Connected() &&
             std::chrono::steady_clock::now() - mClientLoadScreenAt < std::chrono::seconds(120);
     return false;
 }
 void cLuxNetwork::LoadScreenFading() {
-    if(mSession.GetRole() == online::Role::Host && mHostLoadScreenPending) {
-        mHostLoadScreenPending = false;
+    if(mSession->GetRole() == online::Role::Host) EachLink([&](cLuxNetLink& link, uint8_t id) {
+        if(!link.mHostLoadScreenPending) return;
+        link.mHostLoadScreenPending = false;
         online::LoadScreenInfo info; info.kind = 2;
-        const bool sent = mSession.Connected() && mSession.SendLoadScreen(info);
-        NetLog("[NET/MAP] Load screen closed on both players sent=" + std::to_string(sent));
-    }
+        const bool sent = link.mSession && link.mSession->Connected() && link.mSession->SendLoadScreen(info);
+        NetLog("[NET/MAP] Load screen closed on both players sent=" + std::to_string(sent) + " player=" + std::to_string(id));
+    });
     if(mClientLoadScreen) {
         NetLog("[NET/MAP] Shared load screen closed released=" + std::to_string(mClientLoadScreenReleased));
         mClientLoadScreen = mClientLoadScreenReleased = false;
     }
 }
 bool cLuxNetwork::WaitingForMap() const {
-    if(mRecovering || mInputLeasePaused) return true;
-    return mSession.GetRole() == online::Role::Host && mSession.Connected() &&
-        mMapAnnounced && !mSession.IsWorldApplied(mEpoch);
+    const bool many = HostingMany();
+    const auto now = std::chrono::steady_clock::now();
+    return AnyLink([&](const cLuxNetLink& link) {
+        // Con 3-4 giocatori chi è uscito, o è scollegato da più di
+        // AbsentAfterSeconds, non ferma più gli altri: il suo giocatore resta
+        // fermo nel mondo finché non rientra.
+        const bool absent = many && link.mSession && !link.mSession->Connected() &&
+            (link.mSession->PartnerLeftVoluntarily() || now - link.mRecoveryStart > std::chrono::seconds(AbsentAfterSeconds()));
+        if((link.mRecovering && !absent) || link.mInputLeasePaused) return true;
+        return link.mSession && link.mSession->GetRole() == online::Role::Host && link.mSession->Connected() &&
+            link.mMapAnnounced && !link.mSession->IsWorldApplied(link.mEpoch);
+    });
 }
 bool cLuxNetwork::Host(uint16_t port) {
     ++mCheckpointContext;
@@ -1318,7 +2237,7 @@ bool cLuxNetwork::Host(uint16_t port) {
     mLastRole = online::Role::Host; gpBase->mpMainConfig->SetString("Online","LastRole","host");
     gpBase->mpMainConfig->SetString("Online","Port",std::to_string(port));
     mRecoveryCheckpoint.bytes.clear(); mMigrationAttempted = mMigrationHost = false;
-    const bool started = mSession.StartHost(port);
+    const bool started = StartHostSessions(port, false);
     if(started) { gpBase->mpEngine->SetWaitIfAppOutOfFocus(false); StartSteamHost(port); }
     return started;
 }
@@ -1330,7 +2249,7 @@ bool cLuxNetwork::StartSteamHost(uint16_t port) {
     if(!SteamAvailable()) return false;
     mSteamJoining = false; mSteamHost = 0;
     if(!mSteamBridge.StartHost(luxsteam::Transport(), port)) { NetLog("[NET/STEAM] Cannot start the Steam bridge"); return false; }
-    if(!luxsteam::Lobby() && !luxsteam::CreateLobby()) { NetLog("[NET/STEAM] Cannot create the Steam lobby"); return false; }
+    if(!luxsteam::Lobby() && !luxsteam::CreateLobby(mCapacity)) { NetLog("[NET/STEAM] Cannot create the Steam lobby"); return false; }
     NetLog("[NET/STEAM] Steam lobby and relay bridge started for port " + std::to_string(port));
     return true;
 }
@@ -1345,9 +2264,9 @@ bool cLuxNetwork::JoinSteamHost(uint64_t owner) {
     mSteamHost = owner;
     gpBase->mpMainConfig->SetString("Online","LastSteamHost",std::to_string(owner));
     bool ok = false;
-    if(mSession.GetRole() == online::Role::Client || (sameHost && mLastRole == online::Role::Client && gpBase->mpMapHandler->MapIsLoaded())) {
+    if(mSession->GetRole() == online::Role::Client || (sameHost && mLastRole == online::Role::Client && gpBase->mpMapHandler->MapIsLoaded())) {
         mConnectAddress = "127.0.0.1"; mConnectPort = port;
-        if(mSession.GetRole() == online::Role::Offline) mLastRole = online::Role::Client;
+        if(mSession->GetRole() == online::Role::Offline) mLastRole = online::Role::Client;
         ok = Reconnect();
     } else ok = Join("127.0.0.1", port);
     gpBase->mpMainConfig->SetString("Online","LastConnection","steam");
@@ -1355,13 +2274,13 @@ bool cLuxNetwork::JoinSteamHost(uint64_t owner) {
     return ok;
 }
 void cLuxNetwork::UpdateSteam() {
-    if(mSteamBridge.Running() && mSession.GetRole() == online::Role::Offline && !mSteamJoining) mSteamBridge.Stop();
+    if(mSteamBridge.Running() && mSession->GetRole() == online::Role::Offline && !mSteamJoining) mSteamBridge.Stop();
     if(!SteamAvailable()) return;
     const bool it = ItalianText();
     uint64_t lobby = 0;
     while(luxsteam::TakeJoinRequest(lobby)) {
-        if(mSession.GetRole() == online::Role::Host) { NetLog("[NET/STEAM] Join request ignored: this PC is hosting"); continue; }
-        if(mSession.Connected()) { NetLog("[NET/STEAM] Join request ignored: already connected"); continue; }
+        if(mSession->GetRole() == online::Role::Host) { NetLog("[NET/STEAM] Join request ignored: this PC is hosting"); continue; }
+        if(mSession->Connected()) { NetLog("[NET/STEAM] Join request ignored: already connected"); continue; }
         mSteamJoining = luxsteam::JoinLobby(lobby);
         mSteamNotice = mSteamJoining ? (it ? "Ingresso nella lobby Steam..." : "Joining the Steam lobby...") :
             (it ? "Impossibile entrare nella lobby Steam." : "Could not join the Steam lobby.");
@@ -1370,7 +2289,7 @@ void cLuxNetwork::UpdateSteam() {
     uint64_t owner = 0; bool ok = false;
     while(luxsteam::TakeLobbyEntered(lobby, owner, ok)) {
         if(!mSteamJoining) {
-            if(!ok && mSession.GetRole() == online::Role::Host) mSteamNotice = it ? "Lobby Steam non creata: gli inviti non sono disponibili." : "Steam lobby not created: invites are unavailable.";
+            if(!ok && mSession->GetRole() == online::Role::Host) mSteamNotice = it ? "Lobby Steam non creata: gli inviti non sono disponibili." : "Steam lobby not created: invites are unavailable.";
             continue; // l'host entra nella propria lobby
         }
         mSteamJoining = false;
@@ -1384,6 +2303,7 @@ void cLuxNetwork::UpdateSteam() {
     }
 }
 bool cLuxNetwork::Join(const std::string& address, uint16_t port) {
+    mSawManyPlayers = false;
     ++mCheckpointContext;
     mEverConnected = mRecovering = false; mConnectionGeneration = 0;
     mConnectAddress = address; mConnectPort = port;
@@ -1393,8 +2313,8 @@ bool cLuxNetwork::Join(const std::string& address, uint16_t port) {
     mRecoveryCheckpoint.bytes.clear(); mMigrationAttempted = mMigrationHost = false;
     gpBase->mpMainConfig->SetString("Online","LastConnection","ip");
     if(address != "127.0.0.1" || !mSteamBridge.Running() || mSteamBridge.IsHost()) { mSteamBridge.Stop(); mSteamHost = 0; }
-    mSession.SetListenPort(port);
-    const bool started = mSession.StartClient(address, port);
+    mSession->SetListenPort(port);
+    const bool started = mSession->StartClient(address, port);
     if(started) gpBase->mpEngine->SetWaitIfAppOutOfFocus(false);
     return started;
 }
@@ -1402,14 +2322,16 @@ void cLuxNetwork::SetClearImage(bool clear) {
     mClearImage = clear; gpBase->mpMainConfig->SetBool("Online","ClearImage",clear);
 }
 void cLuxNetwork::Disconnect(bool menuHandlesReset) {
-    if(mSession.GetRole() != online::Role::Offline) {
-        mLastRole = mSession.GetRole();
+    if(mSession->GetRole() != online::Role::Offline) {
+        mLastRole = mSession->GetRole();
         gpBase->mpMainConfig->SetString("Online","LastRole",mLastRole == online::Role::Host ? "host" : "client");
         gpBase->mpMainConfig->SetString("Online","Port",std::to_string(mConnectPort));
         if(mLastRole == online::Role::Client && !mConnectAddress.empty())
             gpBase->mpMainConfig->SetString("Online","LastAddress",mConnectAddress);
     }
-    ++mCheckpointContext; mSession.CloseVoluntarily(); mRecovering = mEverConnected = mClientSharedIntro = false;
+    ++mCheckpointContext;
+    EachLink([](cLuxNetLink& link, uint8_t) { if(link.mSession) link.mSession->CloseVoluntarily(); link.mRecovering = link.mEverConnected = false; });
+    mClientSharedIntro = false;
     // La lobby si lascia subito; il ponte si ferma quando la chiusura è
     // arrivata all'altro PC (sessione offline, vedi UpdateSteam).
     luxsteam::LeaveLobby(); mSteamJoining = false; mSteamNotice.clear();
@@ -1417,11 +2339,11 @@ void cLuxNetwork::Disconnect(bool menuHandlesReset) {
     if(menuHandlesReset) mWasClient = mHadClientConnection = false;
 }
 bool cLuxNetwork::Reconnect() {
-    const auto role = mSession.GetRole() == online::Role::Offline ? mLastRole : mSession.GetRole();
+    const auto role = mSession->GetRole() == online::Role::Offline ? mLastRole : mSession->GetRole();
     if(role == online::Role::Offline) return false;
     uint16_t port = mConnectPort;
-    if(mSession.GetRole() == online::Role::Offline && !Port(gpBase->mpMainConfig->GetString("Online","Port","27020"),port)) return false;
-    auto address = mSession.GetRole() == online::Role::Client ? mConnectAddress :
+    if(mSession->GetRole() == online::Role::Offline && !Port(gpBase->mpMainConfig->GetString("Online","Port","27020"),port)) return false;
+    auto address = mSession->GetRole() == online::Role::Client ? mConnectAddress :
         gpBase->mpMainConfig->GetString("Online","LastAddress","127.0.0.1");
     // Ultima partita tramite Steam: ponte verso lo stesso host (o di nuovo la lobby).
     if(gpBase->mpMainConfig->GetString("Online","LastConnection","") == "steam" && SteamAvailable()) {
@@ -1442,8 +2364,8 @@ bool cLuxNetwork::Reconnect() {
     mRecovering = mEverConnected = inGame;
     mRecoveryStart = mRetryAt = std::chrono::steady_clock::now();
     mConnectAddress = address; mConnectPort = port;
-    mSession.SetListenPort(port);
-    const bool ok = role == online::Role::Host ? mSession.StartHost(port,true) : mSession.StartClient(address,port,true);
+    mSession->SetListenPort(port);
+    const bool ok = role == online::Role::Host ? StartHostSessions(port, true) : mSession->StartClient(address,port,true);
     if(ok && role == online::Role::Host) StartSteamHost(port);
     if(ok) { gpBase->mpEngine->SetWaitIfAppOutOfFocus(false); NetLog("[NET/CONNECTION] Manual reconnect requested"); }
     else mRecovering = mEverConnected = false;
@@ -1456,27 +2378,32 @@ bool cLuxNetwork::ItalianText() {
 std::string cLuxNetwork::ConnectionStatus() const {
     const bool it = ItalianText();
     auto T = [it](const char* english, const char* italian) { return std::string(it ? italian : english); };
-    if(mRecovering && mSession.GetRole() == online::Role::Host && mSession.PartnerLeftVoluntarily())
+    if(mRecovering && mSession->GetRole() == online::Role::Host && mSession->PartnerLeftVoluntarily())
         return T("Your partner left. Campaign paused until they reconnect.", "Il partner e uscito. Campagna in pausa, in attesa che si ricolleghi.");
     if(mInputLeasePaused) return T("The network is not responding: campaign paused, waiting for your partner.", "La rete non risponde: campagna in pausa, attesa del partner.");
     if(mMigrationHost && mRecovering) return T("Host moved to this PC. Campaign recovered, waiting for your partner.", "Host trasferito a questo PC. Campagna recuperata, in attesa del partner.");
-    if(mRecovering) return mSession.RetryAllowed() ? T("Connection lost: reconnecting automatically, campaign paused.", "Connessione persa: riconnessione automatica, campagna in pausa.") :
+    if(mRecovering) return mSession->RetryAllowed() ? T("Connection lost: reconnecting automatically, campaign paused.", "Connessione persa: riconnessione automatica, campagna in pausa.") :
         T("Connection refused: check the game version and data.", "Connessione rifiutata: controlla versione e dati del gioco.");
-    if(!mSteamNotice.empty() && !mSession.Connected()) return mSteamNotice;
-    if(mSession.GetRole() == online::Role::Offline) return SteamAvailable() ?
+    if(mSession->Kicked() && !mSession->Connected()) return T("The host removed you from the lobby.", "L'host ti ha tolto dalla lobby.");
+    if(!mSteamNotice.empty() && !mSession->Connected()) return mSteamNotice;
+    if(mSession->GetRole() == online::Role::Offline) return SteamAvailable() ?
         T("Choose Host and invite a Steam friend, or enter your friend's IP and press Connect.", "Scegli Ospita e invita un amico di Steam, oppure inserisci l'IP del tuo amico e premi Connetti.") :
         T("Choose Host, or enter your friend's IP and press Connect.", "Scegli Ospita oppure inserisci l'IP del tuo amico e premi Connetti.");
-    if(!mSession.Connected()) return mSession.GetRole() == online::Role::Host ?
+    if(!SessionConnected()) return mSession->GetRole() == online::Role::Host ?
         (SteamLobbyOpen() ? T("Steam lobby open: invite a friend, or wait on UDP port ", "Lobby Steam aperta: invita un amico, oppure attendi sulla porta UDP ") :
             T("Waiting for your friend on UDP port ", "In attesa del tuo amico sulla porta UDP ")) + std::to_string(mConnectPort) : T("Connecting...", "Connessione in corso...");
-    if(!mSession.LobbyReady()) return T("Friend connected. Both players must press Ready.", "Amico connesso. Entrambi devono premere Pronto.");
-    return T("Both ready. The host can start the campaign. Ping: ", "Entrambi pronti. L'host puo avviare la campagna. Ping: ") + std::to_string(mSession.Ping()) + " ms";
+    const std::string players = std::to_string(ConnectedPlayers()) + "/" + std::to_string(IsClientReplica() ? std::max<int>(2, int(Roster().size())) : mCapacity);
+    if(mSession->GetRole() == online::Role::Host ? !LobbyAllReady() : !mSession->LobbyReady())
+        return T("Players connected: ", "Giocatori collegati: ") + players + T(". Everyone must press Ready.", ". Tutti devono premere Pronto.");
+    if(mSession->GetRole() == online::Role::Host)
+        return T("Everyone is ready (", "Tutti pronti (") + players + T("). Start the campaign when you want.", "). Avvia la campagna quando vuoi.");
+    return T("Ready. Waiting for the host to start. Ping: ", "Pronto. In attesa che l'host avvii. Ping: ") + std::to_string(mSession->Ping()) + " ms";
 }
 void cLuxNetwork::LoadReplicaMap(const online::MapState& state) {
     mPropMotion.clear(); mEnemyMotion.clear(); mHasLastLocalFeet = false;
     if(MapFingerprint(state.file) != state.fingerprint) {
         NetLog("[NET/MAP] Map/script content mismatch; both PCs need identical game files");
-        mSession.Stop(); return;
+        mSession->Close(); return;
     }
     gpBase->mpEffectHandler->GetPlayVoice()->StopVoices(1);
     // Never load from inside ENet's receive loop: map setup broadcasts Reset.
@@ -1509,7 +2436,7 @@ void cLuxNetwork::LoadReplicaMap(const online::MapState& state) {
     }
     cLuxMap* map = gpBase->mpMapHandler->GetCurrentMap();
     if(!map || !gpBase->mpPlayer->GetCharacterBody()) {
-        NetLog("[NET/MAP] Replica map load failed; closing session"); mSession.Stop(); return;
+        NetLog("[NET/MAP] Replica map load failed; closing session"); mSession->Close(); return;
     }
     mEpoch = state.epoch;
     mReplicaMediaIDs.clear(); mMediaStates.clear(); mMediaBaselineApplied = false;
@@ -1522,7 +2449,7 @@ void cLuxNetwork::LoadReplicaMap(const online::MapState& state) {
     // Match the host's literal OnEnter preloads during the loading phase, before
     // announcing readiness, so first-use effects need less disk/decoder work.
     PreloadReplicaAssets(state.file);
-    if(!mSession.SendMapReady(mEpoch)) { NetLog("[NET/MAP] Cannot send map readiness; closing session"); mSession.Stop(); return; }
+    if(!mSession->SendMapReady(mEpoch)) { NetLog("[NET/MAP] Cannot send map readiness; closing session"); mSession->Close(); return; }
     NetLog("[NET/MAP] Replica loaded epoch=" + std::to_string(mEpoch) + " file=" + state.file);
 }
 void cLuxNetwork::ApplyReplica(cLuxPlayer* player, const online::PlayerState& state, bool localView) {
@@ -1559,7 +2486,7 @@ void cLuxNetwork::ApplyReplica(cLuxPlayer* player, const online::PlayerState& st
                   cVector3f(std::cos(hostYaw), 0, -std::sin(hostYaw)) * (state.leanMove / 1000.0f);
         roll += player->GetLeanRoll() - state.leanRoll / 1000.0f;
     }
-    auto& history = mCameraFeet[localView ? 0 : 1];
+    auto& history = localView ? mCameraFeet[0] : player == gpBase->mpPlayer2 ? mCameraFeet[1] : mCameraFeetExtra[player];
     if(!history.empty() && (history.back() - feet).Length() > 1.0f) history.clear();
     history.push_back(feet);
     while(history.size() > size_t(std::max(1, body->GetCameraSmoothPosNum()))) history.pop_front();
@@ -1584,19 +2511,21 @@ void cLuxNetwork::ApplyReplica(cLuxPlayer* player, const online::PlayerState& st
 void cLuxNetwork::UpdateReplication(float timeStep) {
     cLuxMap* map = gpBase->mpMapHandler->GetCurrentMap();
     const auto now = std::chrono::steady_clock::now();
-    if(!mSession.Connected()) {
+    if(!mSession->Connected()) {
         mSendingCheckpoint.bytes.clear(); mLastCheckpointEpoch = 0;
         mMapAnnounced = false; mHostMapFile.clear();
         mSnapshots.clear(); mReceivedSnapshot = false; mLastSnapshotAt = {};
         mHasClientLife = mHasHostLife = false; mClientDead = false;
-        if(map) map->GetWorld()->SetPhysicsSimulationEnabled(!IsClientReplica() && !mRecovering);
+        // Con più ospiti un posto libero non deve riaccendere la fisica mentre
+        // un altro ospite carica: vale la barriera di tutti (WaitingForMap).
+        if(map) map->GetWorld()->SetPhysicsSimulationEnabled(!IsClientReplica() && !WaitingForMap());
         return;
     }
     if(IsClientReplica()) {
         // Schermata di caricamento dell'host: prima del caricamento della
         // mappa (la richiesta parte prima che l'host carichi).
         online::LoadScreenInfo screen;
-        while(mSession.ReadLoadScreen(screen)) {
+        while(mSession->ReadLoadScreen(screen)) {
             if(screen.kind == 1 && map) {
                 gpBase->mpLoadScreenHandler->ShowNetworkScreen(screen.category, screen.entry, screen.image);
                 mClientLoadScreen = true; mClientLoadScreenReleased = false; mClientLoadScreenAt = now;
@@ -1607,7 +2536,7 @@ void cLuxNetwork::UpdateReplication(float timeStep) {
             }
         }
         online::MapState state;
-        if(mSession.ReadMap(state) && (state.epoch != mEpoch || !map)) {
+        if(mSession->ReadMap(state) && (state.epoch != mEpoch || !map)) {
             LoadReplicaMap(state);
             map = gpBase->mpMapHandler->GetCurrentMap();
         }
@@ -1616,7 +2545,7 @@ void cLuxNetwork::UpdateReplication(float timeStep) {
         // Consume transitions separately from interpolation. Even if death and
         // revival arrive in the same ENet poll, show a complete death fade.
         online::Snapshot life;
-        if((!mClientDead || now - mClientDeathStart >= std::chrono::milliseconds(400)) && mSession.ReadLife(life)) {
+        if((!mClientDead || now - mClientDeathStart >= std::chrono::milliseconds(400)) && mSession->ReadLife(life)) {
             if(life.epoch == mEpoch) {
                 const bool dead = (life.players[1].flags & 8) != 0;
                 if(dead != mClientDead) {
@@ -1632,7 +2561,7 @@ void cLuxNetwork::UpdateReplication(float timeStep) {
                         const auto& p = life.players[1]; mReplicaInitialFeet = cVector3f(p.x / 1000.0f, p.y / 1000.0f, p.z / 1000.0f);
                     }
                     online::Snapshot pose = life, latest;
-                    if(mSession.ReadSnapshot(latest) && latest.epoch == mEpoch &&
+                    if(mSession->ReadSnapshot(latest) && latest.epoch == mEpoch &&
                         latest.sequence - life.sequence != 0 && latest.sequence - life.sequence < 0x80000000u) pose = latest;
                     // A checkpoint is a discontinuity even within five metres.
                     mSnapshots.clear(); mSnapshots.push_back({pose, now});
@@ -1644,7 +2573,7 @@ void cLuxNetwork::UpdateReplication(float timeStep) {
         online::MediaState media;
         bool mediaIDsReady = false;
         auto batchStart = std::chrono::steady_clock::now();
-        for(int count = 0; count < 128 && mSession.ReadMedia(media); ++count) {
+        for(int count = 0; count < 128 && mSession->ReadMedia(media); ++count) {
             if(!mediaIDsReady) { EnsureMediaIDs(map->GetWorld(),mNextMediaID); mediaIDsReady = true; }
             const auto start = std::chrono::steady_clock::now();
             if(media.epoch == mEpoch) ApplyMedia(map, media);
@@ -1654,7 +2583,7 @@ void cLuxNetwork::UpdateReplication(float timeStep) {
         }
         online::Presentation event;
         batchStart = std::chrono::steady_clock::now();
-        for(int count = 0; count < 128 && mSession.ReadPresentation(event); ++count) {
+        for(int count = 0; count < 128 && mSession->ReadPresentation(event); ++count) {
             const auto start = std::chrono::steady_clock::now();
             if(event.epoch == mEpoch && event.target != 1) ApplyPresentation(map, event);
             const auto us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-start).count();
@@ -1663,17 +2592,17 @@ void cLuxNetwork::UpdateReplication(float timeStep) {
         }
         online::EntityState entity;
         batchStart = std::chrono::steady_clock::now();
-        for(int count = 0; count < 128 && mSession.ReadEntity(entity); ++count) {
+        for(int count = 0; count < 128 && mSession->ReadEntity(entity); ++count) {
             const auto start = std::chrono::steady_clock::now();
             if(entity.epoch == mEpoch) ApplyWorldEntity(map, entity);
             const auto us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-start).count();
             if(us >= 2000) NetLog("[NET/PERF] Replica entity item_us=" + std::to_string(us) + " name=" + entity.name);
             if(std::chrono::steady_clock::now()-batchStart >= std::chrono::microseconds(750)) break;
         }
-        if(!mSession.Connected()) return;
+        if(!mSession->Connected()) return;
         UpdatePropMotion(map,timeStep);
         UpdateEnemyMotion(map,timeStep);
-        if(!mBaselineApplied && mSession.IsWorldReady(mEpoch)) {
+        if(!mBaselineApplied && mSession->IsWorldReady(mEpoch)) {
             // Remove map-authored audio/particles absent from the host's roster.
             cWorld* world = map->GetWorld();
             std::map<int, bool> soundIDs, particleIDs;
@@ -1704,26 +2633,27 @@ void cLuxNetwork::UpdateReplication(float timeStep) {
         map->FlushNetworkDestruction();
         online::InventoryState inventory;
         online::JournalState journal;
-        if(mSession.ReadJournal(journal) && journal.epoch == mEpoch &&
+        if(mSession->ReadJournal(journal) && journal.epoch == mEpoch &&
             (!mAppliedJournal || journal.revision != mAppliedJournalRevision) && gpBase->mpJournal->ApplyNetworkJournal(journal)) {
             if(!mAppliedJournal) NetLog("[NET/JOURNAL] Complete journal history applied");
             mAppliedJournal = true; mAppliedJournalRevision = journal.revision;
         }
-        if(mSession.ReadInventory(inventory) && inventory.epoch == mEpoch && (!mAppliedInventory || inventory.revision != mAppliedInventoryRevision)) {
+        if(mSession->ReadInventory(inventory) && inventory.epoch == mEpoch && (!mAppliedInventory || inventory.revision != mAppliedInventoryRevision)) {
             gpBase->mpInventory->ApplyNetworkInventory(inventory);
             if(!mAppliedInventory) NetLog("[NET/INVENTORY] Shared host inventory applied");
             mAppliedInventory = true; mAppliedInventoryRevision = inventory.revision;
         }
         online::Snapshot snapshot;
-        if(mSession.ReadSnapshot(snapshot) && (!mReceivedSnapshot ||
+        if(mSession->ReadSnapshot(snapshot) && (!mReceivedSnapshot ||
             (snapshot.sequence - mReceivedSequence != 0 && snapshot.sequence - mReceivedSequence < 0x80000000u))) {
             if(mLastSnapshotAt.time_since_epoch().count()) {
                 const auto gap = std::chrono::duration_cast<std::chrono::milliseconds>(now - mLastSnapshotAt).count();
                 mSnapshotGapTotalMs += gap; mSnapshotGapMaxMs = std::max(mSnapshotGapMaxMs,int64_t(gap)); ++mSnapshotGapSamples;
                 if(gap > 250) NetLog("[NET/DIAG] Authoritative snapshot gap=" + std::to_string(gap) +
-                    " ms epoch=" + std::to_string(mEpoch) + " rtt_ms=" + std::to_string(mSession.Ping()));
+                    " ms epoch=" + std::to_string(mEpoch) + " rtt_ms=" + std::to_string(mSession->Ping()));
             }
             mLastSnapshotAt = now;
+            if(snapshot.playerCount > 2) mSawManyPlayers = true;
             if(mSmokeSeconds && TestFlag("AMNESIA_NET_TEST_ENEMY") && !mTestEnemyDamage &&
                 (snapshot.players[0].health < 9900 || snapshot.players[1].health < 9900)) {
                 mTestEnemyDamage = true; NetLog("[NET/TEST] Host enemy damage applied on client");
@@ -1756,8 +2686,10 @@ void cLuxNetwork::UpdateReplication(float timeStep) {
             float duration = std::chrono::duration<float>(b.timeline - a.timeline).count();
             float alpha = duration > 0 ? std::chrono::duration<float>(renderTime - a.timeline).count() / duration : 1;
             alpha = std::max(0.0f, std::min(1.0f, alpha));
-            for(int i = 0; i < 2; ++i) {
-                auto& p = interpolated.players[i]; const auto& q = b.state.players[i];
+            for(int i = 0; i < int(interpolated.playerCount); ++i) {
+                const int k = b.state.IndexOf(interpolated.players[i].id);
+                if(k < 0) continue;
+                auto& p = interpolated.players[i]; const auto& q = b.state.players[k];
                 // Teleports/checkpoints snap rather than crossing walls.
                 const double dx = double(q.x) - p.x, dy = double(q.y) - p.y, dz = double(q.z) - p.z;
                 if(dx*dx + dy*dy + dz*dz > 25000000.0) { p = q; continue; }
@@ -1778,17 +2710,19 @@ void cLuxNetwork::UpdateReplication(float timeStep) {
             }
         }
         // The local viewport stays P1 internally; network ownership is explicit.
-        if(mHasClientLife) for(int i = 0; i < 2; ++i) {
-            interpolated.players[i].flags = (interpolated.players[i].flags & ~12) | (mClientLife.players[i].flags & 12);
-            if(mClientLife.players[i].flags & 8) interpolated.players[i].health = 0;
+        if(mHasClientLife) for(int i = 0; i < int(interpolated.playerCount); ++i) {
+            const int k = mClientLife.IndexOf(interpolated.players[i].id);
+            if(k < 0) continue;
+            interpolated.players[i].flags = (interpolated.players[i].flags & ~12) | (mClientLife.players[k].flags & 12);
+            if(mClientLife.players[k].flags & 8) interpolated.players[i].health = 0;
         }
         if(mClientDead) interpolated.players[1] = mClientLife.players[1];
         online::PlayerState local = mSnapshots.back().state.players[1];
         if(mClientDead) local = mClientLife.players[1];
         auto* body = gpBase->mpPlayer->GetCharacterBody();
         if(mBaselineApplied && mReceivedSnapshot && mAppliedInventory && mAppliedJournal &&
-            mSession.IsWorldReady(mEpoch) && !mSession.IsWorldApplied(mEpoch)) {
-            if(!mSession.SendWorldApplied(mEpoch)) { NetLog("[NET/MAP] Cannot confirm applied world; closing session"); mSession.Stop(); return; }
+            mSession->IsWorldReady(mEpoch) && !mSession->IsWorldApplied(mEpoch)) {
+            if(!mSession->SendWorldApplied(mEpoch)) { NetLog("[NET/MAP] Cannot confirm applied world; closing session"); mSession->Close(); return; }
             NetLog("[NET/MAP] Full replica world acknowledged epoch=" + std::to_string(mEpoch));
             if(!mArrivalSound.empty()) {
                 // Con la schermata condivisa il suono (la porta) arriva alla
@@ -1803,7 +2737,7 @@ void cLuxNetwork::UpdateReplication(float timeStep) {
                 mArrivalSound.clear();
             }
         }
-        mClientSharedIntro = mSession.IsWorldApplied(mEpoch) && (local.flags & 64) != 0;
+        mClientSharedIntro = mSession->IsWorldApplied(mEpoch) && (local.flags & 64) != 0;
         if(mClientSharedIntro) { mPrediction.Clear(); mVerticalPrediction.Clear(); mLocalInputButtons=0; }
         // La capsula dell'ultimo snapshot (in piedi o accovacciata) prima della
         // previsione, non un fotogramma dopo in ApplyReplica.
@@ -1815,7 +2749,7 @@ void cLuxNetwork::UpdateReplication(float timeStep) {
                 auto query = [&](float x,float z) {
                     return online::StepBlocked(local.y/1000.0f,body->GetMaxStepSize(),local.grounded && !mVerticalPrediction.Pending(),[&](float feet) {
                         cVector3f push;
-                        map->GetPhysicsWorld()->CheckShapeWorldCollision(&push,body->GetCurrentShape(),cMath::MatrixTranslate(cVector3f(x,feet+body->GetCurrentShape()->GetSize().y/2,z)),body->GetCurrentBody(),false,true,NULL,true,0,eFlagBit_All,false,body->GetIgnoreBody());
+                        map->GetPhysicsWorld()->CheckShapeWorldCollision(&push,body->GetCurrentShape(),cMath::MatrixTranslate(cVector3f(x,feet+body->GetCurrentShape()->GetSize().y/2,z)),body->GetCurrentBody(),false,true,NULL,true,0,eFlagBit_All,false,body->GetIgnoreBody(),body->GetIgnoreBodies());
                         return online::PredictionContact{push.x,push.y,push.z};
                     });
                 };
@@ -1851,7 +2785,7 @@ void cLuxNetwork::UpdateReplication(float timeStep) {
                (std::fabs(predicted.x-local.x/1000.0f)+std::fabs(predicted.z-local.z/1000.0f)>.001f)) {
                 groundHeight=online::StepSupport(groundHeight,body->GetMaxStepSize(),[&](float feet) {
                     cVector3f push;
-                    map->GetPhysicsWorld()->CheckShapeWorldCollision(&push,body->GetCurrentShape(),cMath::MatrixTranslate(cVector3f(predicted.x,feet+body->GetCurrentShape()->GetSize().y/2,predicted.z)),body->GetCurrentBody(),false,true,NULL,true,0,eFlagBit_All,false,body->GetIgnoreBody());
+                    map->GetPhysicsWorld()->CheckShapeWorldCollision(&push,body->GetCurrentShape(),cMath::MatrixTranslate(cVector3f(predicted.x,feet+body->GetCurrentShape()->GetSize().y/2,predicted.z)),body->GetCurrentBody(),false,true,NULL,true,0,eFlagBit_All,false,body->GetIgnoreBody(),body->GetIgnoreBodies());
                     return online::PredictionContact{push.x,push.y,push.z};
                 });
             }
@@ -1868,7 +2802,7 @@ void cLuxNetwork::UpdateReplication(float timeStep) {
                 for(int i=1;i<=steps;++i) {
                     const float candidate=from+(to-from)*i/steps; cVector3f push;
                     const cVector3f center(local.x/1000.0f,candidate+body->GetCurrentShape()->GetSize().y/2,local.z/1000.0f);
-                    const bool blocked=map->GetPhysicsWorld()->CheckShapeWorldCollision(&push,body->GetCurrentShape(),cMath::MatrixTranslate(center),body->GetCurrentBody(),false,true,NULL,true,0,eFlagBit_All,false,body->GetIgnoreBody());
+                    const bool blocked=map->GetPhysicsWorld()->CheckShapeWorldCollision(&push,body->GetCurrentShape(),cMath::MatrixTranslate(center),body->GetCurrentBody(),false,true,NULL,true,0,eFlagBit_All,false,body->GetIgnoreBody(),body->GetIgnoreBodies());
                     if(blocked && ((to>from && push.y<-.001f) || (to<from && push.y>.001f && (!local.grounded || mVerticalPrediction.Pending())))) break;
                     safe=candidate;
                 }
@@ -1912,11 +2846,12 @@ void cLuxNetwork::UpdateReplication(float timeStep) {
         ApplyReplica(gpBase->mpPlayer, local, true);
         DiagnoseLocalReplica(local, now);
         if(mSmokeSeconds && TestFlag("AMNESIA_NET_TEST_SNAPSHOT_BLACKOUT") && !mTestSnapshotBackupLogged &&
-            mSession.SnapshotBackupsReceived() >= 15) {
+            mSession->SnapshotBackupsReceived() >= 15) {
             mTestSnapshotBackupLogged = true;
             NetLog("[NET/TEST] Reliable snapshot backups applied without life reset");
         }
         ApplyReplica(gpBase->mpPlayer2, interpolated.players[0], false);
+        UpdateExtraAvatars(map, interpolated);
         if(mClientSharedIntro) {
             // The original intro belongs to Daniel's camera. Keep the remote
             // player's body separate, but share the scripted view until wake-up.
@@ -2001,9 +2936,9 @@ void cLuxNetwork::UpdateReplication(float timeStep) {
         online::MapState state; state.epoch = ++mEpoch; state.file = map->GetFileName();
         std::replace(state.file.begin(), state.file.end(), '\\', '/');
         state.fingerprint = MapFingerprint(state.file);
-        if(!mSession.SendMap(state)) {
+        if(!mSession->SendMap(state)) {
             NetLog("[NET/MAP] Cannot announce map file=" + state.file + " fingerprint=" + std::to_string(state.fingerprint) + "; closing session");
-            mSession.Stop(); return;
+            mSession->Close(); return;
         }
         mHostMapFile = map->GetFileName(); mMapAnnounced = true; mMapWaitStart = now;
         // The client cannot send input for the new epoch until its baseline is
@@ -2027,7 +2962,7 @@ void cLuxNetwork::UpdateReplication(float timeStep) {
     // Replication must continue between MapReady and WorldApplied, otherwise
     // the baseline needed to release that barrier would never be sent.
     // Session owns the bounded loading timeout and retains its host listener on recovery.
-    if(mRecovering || mInputLeasePaused || !mSession.IsMapReady(mEpoch)) return;
+    if(mRecovering || mInputLeasePaused || !mSession->IsMapReady(mEpoch)) return;
     if(!gpBase->mpPlayer2 || !gpBase->mpPlayer2->GetCharacterBody()) return;
     if(mSmokeSeconds && TestFlag("AMNESIA_NET_TEST_MEDIA")) UpdateMediaTest(map, std::chrono::duration<float>(now - mSmokeStart).count());
     if(mSmokeSeconds && TestFlag("AMNESIA_NET_TEST_ENEMY")) {
@@ -2039,11 +2974,11 @@ void cLuxNetwork::UpdateReplication(float timeStep) {
             if(entity && entity->GetEntityType() == eLuxEntityType_Enemy) {
                 iLuxEnemy* enemy = static_cast<iLuxEnemy*>(entity);
                 enemy->SetActive(true); enemy->ChangeState(eLuxEnemyState_Wait); enemy->SetDisabled(true);
-                if(!enemy->TestCoopVisibility()) { NetLog("[NET/TEST] Enemy visibility probe FAILED"); mSession.Stop(); return; }
+                if(!enemy->TestCoopVisibility()) { NetLog("[NET/TEST] Enemy visibility probe FAILED"); mSession->Close(); return; }
                 NetLog("[NET/TEST] Enemy occlusion and switching between both players verified");
                 mTestEnemyInitialPosition = enemy->GetCharacterBody()->GetPosition(); mTestEnemySpawned = true;
                 NetLog("[NET/TEST] Spawned authoritative enemy fixture");
-            } else { NetLog("[NET/TEST] Enemy fixture creation FAILED"); mSession.Stop(); return; }
+            } else { NetLog("[NET/TEST] Enemy fixture creation FAILED"); mSession->Close(); return; }
         }
         iLuxEntity* entity = map->GetEntityByName("online_test_grunt");
         if(entity && entity->GetEntityType() == eLuxEntityType_Enemy) {
@@ -2118,8 +3053,17 @@ void cLuxNetwork::UpdateReplication(float timeStep) {
     mSnapshotAccumulator += timeStep; mSnapshotBackupAccumulator += timeStep; mWorldReplicationAccumulator += timeStep;
     online::Snapshot snapshot; snapshot.epoch = mEpoch; snapshot.sequence = ++mSnapshotSequence;
     snapshot.acknowledgedInput = mHasLookSequence ? mAppliedLookSequence : 0;
-    cLuxPlayer* players[] = {gpBase->mpPlayer, gpBase->mpPlayer2};
-    for(int i = 0; i < 2; ++i) {
+    // players[0] l'host, players[1] questo ospite, poi gli altri ospiti con un
+    // corpo nel mondo (anche durante la ripresa di un collegamento).
+    cLuxPlayer* players[online::MaxPlayers] = {gpBase->mpPlayer, gpBase->mpPlayer2};
+    snapshot.players[0].id = online::HostPlayerId; snapshot.players[1].id = BoundPlayerId(); snapshot.playerCount = 2;
+    for(size_t j = 0; j < mLinks.size() && snapshot.playerCount < online::MaxPlayers; ++j) {
+        if(j == mBound) continue;
+        cLuxPlayer* other = mLinks[j].mLinkPlayer;
+        if(!other || !other->GetCharacterBody() || !mLinks[j].mEverConnected) continue;
+        players[snapshot.playerCount] = other; snapshot.players[snapshot.playerCount].id = uint8_t(online::HostPlayerId + 1 + j); ++snapshot.playerCount;
+    }
+    for(int i = 0; i < int(snapshot.playerCount); ++i) {
         auto& p = snapshot.players[i]; cLuxPlayer* player = players[i];
         cVector3f feet = player->GetCharacterBody()->GetFeetPosition();
         p.x = int32_t(feet.x * 1000); p.y = int32_t(feet.y * 1000); p.z = int32_t(feet.z * 1000);
@@ -2178,15 +3122,21 @@ void cLuxNetwork::UpdateReplication(float timeStep) {
         const bool sharedIntro = intro->msVal.empty() ? !gpBase->mpPlayer->IsActive() : cString::ToInt(wake->msVal.c_str(),0) < 18;
         if(sharedIntro) snapshot.players[1].flags |= 64;
     }
-    if(!mHasHostLife || ((snapshot.players[0].flags ^ mHostLife.players[0].flags) & 12) ||
-        ((snapshot.players[1].flags ^ mHostLife.players[1].flags) & 12)) {
-        if(!mSession.SendLife(snapshot)) { NetLog("[NET/STATE] Cannot send life transition; closing session"); mSession.Stop(); return; }
+    // Vita, morte e lanterna di qualunque giocatore, o un giocatore entrato o uscito.
+    auto flagsChanged = [&](uint8_t mask) {
+        if(!mHasHostLife || snapshot.playerCount != mHostLife.playerCount) return true;
+        for(int i = 0; i < int(snapshot.playerCount); ++i) {
+            const int k = mHostLife.IndexOf(snapshot.players[i].id);
+            if(k < 0 || ((snapshot.players[i].flags ^ mHostLife.players[k].flags) & mask)) return true;
+        }
+        return false;
+    };
+    if(flagsChanged(12)) {
+        if(!mSession->SendLife(snapshot)) { NetLog("[NET/STATE] Cannot send life transition; closing session"); mSession->Close(); return; }
     }
     // Keep fallback intervals short without increasing world/media scan frequency.
-    if(!mHasHostLife || mSnapshotBackupAccumulator >= 0.1f ||
-        ((snapshot.players[0].flags ^ mHostLife.players[0].flags) & 2) ||
-        ((snapshot.players[1].flags ^ mHostLife.players[1].flags) & 2)) {
-        if(!mSession.SendSnapshotBackup(snapshot)) { NetLog("[NET/STATE] Cannot send pose backup; closing session"); mSession.Stop(); return; }
+    if(!mHasHostLife || mSnapshotBackupAccumulator >= 0.1f || flagsChanged(2)) {
+        if(!mSession->SendSnapshotBackup(snapshot)) { NetLog("[NET/STATE] Cannot send pose backup; closing session"); mSession->Close(); return; }
         mSnapshotBackupAccumulator = 0;
     }
     mHostLife = snapshot; mHasHostLife = true;
@@ -2198,7 +3148,7 @@ void cLuxNetwork::UpdateReplication(float timeStep) {
         if(blackout && !mTestSnapshotBackupLogged) {
             mTestSnapshotBackupLogged = true; NetLog("[NET/TEST] Ordinary snapshots suppressed for three seconds");
         }
-        const bool snapshotSent = !blackout && mSession.SendSnapshot(snapshot);
+        const bool snapshotSent = !blackout && mSession->SendSnapshot(snapshot);
         const bool dead = (snapshot.players[1].flags & 8) != 0;
         if(mSmokeSeconds && snapshotSent && (!mTestHasLifeSnapshot || mTestLastSentDead != dead)) {
             mTestHasLifeSnapshot = true; mTestLastSentDead = dead;
@@ -2206,22 +3156,22 @@ void cLuxNetwork::UpdateReplication(float timeStep) {
         }
     }
     // I suoni dei giocatori partono a ogni tick, non al turno a 20 Hz.
-    while(!mPendingPlayerSounds.empty() && mSession.IsWorldApplied(mEpoch)) {
+    while(!mPendingPlayerSounds.empty() && mSession->IsWorldApplied(mEpoch)) {
         auto event = mPendingPlayerSounds.front(); event.epoch = mEpoch;
-        if(!mSession.SendPresentation(event)) break;
+        if(!mSession->SendPresentation(event)) break;
         mPendingPlayerSounds.pop_front();
     }
     while(mPendingPlayerSounds.size() > 32) mPendingPlayerSounds.pop_front();
-    if(mWorldReplicationAccumulator < 1.0f / 20.0f && !mReplicateWorldNow) return;
-    mReplicateWorldNow = false;
+    if(mWorldReplicationAccumulator < 1.0f / 20.0f && !mReplicateNow) return;
+    mReplicateNow = false;
     mWorldReplicationAccumulator = std::fmod(mWorldReplicationAccumulator, 1.0f / 20.0f);
     const bool mediaReady = ReplicateMedia(map);
-    if(!mSession.Connected()) return;
+    if(!mSession->Connected()) return;
     if(mediaReady) ReplicateWorld(map);
     ReplicateLights(map);
     for(unsigned count = 0; count < 64 && !mPendingPresentation.empty(); ++count) {
         auto event = mPendingPresentation.front(); event.epoch = mEpoch;
-        if(!mSession.SendPresentation(event)) break;
+        if(!mSession->SendPresentation(event)) break;
         mPendingPresentation.pop_front();
     }
     online::InventoryState inventory = gpBase->mpInventory->CaptureNetworkInventory(mEpoch);
@@ -2230,13 +3180,13 @@ void cLuxNetwork::UpdateReplication(float timeStep) {
     const bool journalUnsendable = journalBytes.empty();
     if(!journalBytes.empty() && journalBytes != mJournalBytes) {
         journal.revision = ++mJournalRevision;
-        if(mSession.SendJournal(journal)) mJournalBytes = std::move(journalBytes);
+        if(mSession->SendJournal(journal)) mJournalBytes = std::move(journalBytes);
     }
     auto inventoryBytes = online::EncodeInventory(inventory);
     const bool inventoryUnsendable = inventoryBytes.empty();
     if(!inventoryBytes.empty() && inventoryBytes != mInventoryBytes) {
         inventory.revision = ++mInventoryRevision;
-        if(mSession.SendInventory(inventory)) mInventoryBytes = std::move(inventoryBytes);
+        if(mSession->SendInventory(inventory)) mInventoryBytes = std::move(inventoryBytes);
     }
     // The client waits for both before confirming the world, so an unsendable one
     // froze the host in the loading barrier without a word (2026-11-10).
@@ -2306,7 +3256,7 @@ void cLuxNetwork::ReplicateWorld(cLuxMap* map) {
         auto bytes = online::EncodeEntity(state);
         if(bytes.empty()) {
             NetLog("[NET/WORLD] Unsupported entity state: " + state.name + "; closing session instead of accepting an incomplete baseline");
-            mSession.Stop(); return;
+            mSession->Close(); return;
         }
         auto old = mEntityBytes.find(state.id);
         const auto previous = mEntityStates.find(state.id);
@@ -2323,7 +3273,7 @@ void cLuxNetwork::ReplicateWorld(cLuxMap* map) {
         // with checkpoint fragments, so a checkpoint froze the monster on the
         // client until the backlog drained and it "teleported" (2026-10-22).
         const bool liveMover = (state.type == eLuxEntityType_Prop || state.type == eLuxEntityType_Enemy) &&
-            mSession.IsWorldApplied(mEpoch);
+            mSession->IsWorldApplied(mEpoch);
         const bool settling = liveMover && !changed && !mEntityMotionSettled[state.id] &&
             now - mEntityMotionAt[state.id] >= std::chrono::milliseconds(250);
         const bool repeat = liveMover && !changed && !mEntityMotionSettled[state.id] && !settling;
@@ -2346,7 +3296,7 @@ void cLuxNetwork::ReplicateWorld(cLuxMap* map) {
         const auto now = std::chrono::steady_clock::now();
         state.sequence = ++mEntitySequence; if(!state.sequence) state.sequence = ++mEntitySequence;
         const bool reliable = !candidate.liveMover || candidate.propertiesChanged || candidate.settling;
-        if(!(reliable ? mSession.SendEntity(state) : mSession.SendEntityMotion(state))) continue;
+        if(!(reliable ? mSession->SendEntity(state) : mSession->SendEntityMotion(state))) continue;
         mEntitySentAt[state.id] = now;
         mEntityBytes[state.id] = std::move(candidate.bytes); mEntityStates[state.id] = state; ++sent;
         if(candidate.changed) mEntityMotionAt[state.id] = now;
@@ -2356,14 +3306,14 @@ void cLuxNetwork::ReplicateWorld(cLuxMap* map) {
         if(present.find(it->first) != present.end() || sent >= 64) { ++it; continue; }
         online::EntityState removed = it->second; removed.flags |= 4; removed.bodies.clear(); removed.animations.clear();
         removed.sequence = ++mEntitySequence; if(!removed.sequence) removed.sequence = ++mEntitySequence;
-        if(!mSession.SendEntity(removed)) { ++it; continue; }
+        if(!mSession->SendEntity(removed)) { ++it; continue; }
         mEntityMotionAt.erase(removed.id); mEntityMotionSettled.erase(removed.id); mEntitySentAt.erase(removed.id);
         ++sent; mEntityBytes.erase(it->first); it = mEntityStates.erase(it);
     }
     if(!mBaselineSent) {
         bool complete = true;
         for(const auto& pair : present) if(mEntityStates.find(pair.first) == mEntityStates.end()) { complete = false; break; }
-        if(complete && mSession.SendWorldReady(mEpoch)) { mBaselineSent = true; NetLog("[NET/WORLD] Complete host entity baseline sent"); }
+        if(complete && mSession->SendWorldReady(mEpoch)) { mBaselineSent = true; NetLog("[NET/WORLD] Complete host entity baseline sent"); }
     }
 }
 void cLuxNetwork::ApplyWorldEntity(cLuxMap* map, const online::EntityState& state) {
@@ -2387,7 +3337,7 @@ void cLuxNetwork::ApplyWorldEntity(cLuxMap* map, const online::EntityState& stat
     }
     if(!entity || entity->GetName() != state.name || uint8_t(entity->GetEntityType()) != state.type) {
         NetLog("[NET/WORLD] Cannot apply authoritative entity: " + state.name + "; closing incomplete replica");
-        mSession.Stop(); return;
+        mSession->Close(); return;
     }
     const bool knownProp = mReplicaIDs.count(state.id) && state.type == eLuxEntityType_Prop && mBaselineApplied;
     bool interpolatedEnemy = false;
@@ -2457,7 +3407,7 @@ void cLuxNetwork::ApplyWorldEntity(cLuxMap* map, const online::EntityState& stat
     if(!mLoggedWorldReplica) { mLoggedWorldReplica = true; NetLog("[NET/WORLD] Authoritative entity state applied"); }
 }
 void cLuxNetwork::UpdateVisibilityPropsTest(cLuxMap* map) {
-    if(!map || !mSession.IsWorldApplied(mEpoch) || !gpBase->mpPlayer->GetCharacterBody()) return;
+    if(!map || !mSession->IsWorldApplied(mEpoch) || !gpBase->mpPlayer->GetCharacterBody()) return;
     if(!mTestStartingOilObserved) {
         const float oil = gpBase->mpPlayer->GetLampOil();
         const bool full = oil > 99.99f && (IsClientReplica() || (gpBase->mpPlayer2 && gpBase->mpPlayer2->GetLampOil() > 99.99f));
@@ -2622,13 +3572,13 @@ bool cLuxNetwork::ReplicateMedia(cLuxMap* map) {
         }
         current[{uint8_t(s.kind), s.id}] = std::move(s);
     }
-    if(current.size() > 2048) { NetLog("[NET/MEDIA] Media roster exceeded; closing session"); mSession.Stop(); return false; }
+    if(current.size() > 2048) { NetLog("[NET/MEDIA] Media roster exceeded; closing session"); mSession->Close(); return false; }
     unsigned sent = 0; bool complete = true;
     for(auto& pair : current) {
         // Playback position is sent only when the music state changes, never
         // used as a delta key that would seek the stream on every logic tick.
         auto bytes = online::EncodeMedia(pair.second);
-        if(bytes.empty()) { NetLog("[NET/MEDIA] Unsupported media: " + pair.second.name + " file=" + pair.second.file); mSession.Stop(); return false; }
+        if(bytes.empty()) { NetLog("[NET/MEDIA] Unsupported media: " + pair.second.name + " file=" + pair.second.file); mSession->Close(); return false; }
         auto old = mMediaBytes.find(pair.first);
         if(old != mMediaBytes.end() && old->second == bytes) continue;
         if(sent >= 64) { complete = false; continue; }
@@ -2637,14 +3587,14 @@ bool cLuxNetwork::ReplicateMedia(cLuxMap* map) {
             cMusicEntry* song = gpBase->mpEngine->GetSound()->GetMusicHandler()->GetCurrentSong();
             if(song && song->mpStream) wire.values[2] = int32_t(std::max(0.0, std::min(86400.0, song->mpStream->GetElapsedTime())) * 1000);
         }
-        if(!mSession.SendMedia(wire)) { complete = false; continue; } // retry after transport backpressure drains
+        if(!mSession->SendMedia(wire)) { complete = false; continue; } // retry after transport backpressure drains
         mMediaBytes[pair.first] = std::move(bytes); mMediaStates[pair.first] = pair.second; ++sent;
     }
     for(auto it = mMediaStates.begin(); it != mMediaStates.end();) {
         if(current.count(it->first)) { ++it; continue; }
         if(sent >= 64) { complete = false; ++it; continue; }
         auto removed = it->second; removed.flags = 128;
-        if(!mSession.SendMedia(removed)) { complete = false; ++it; continue; }
+        if(!mSession->SendMedia(removed)) { complete = false; ++it; continue; }
         mMediaBytes.erase(it->first); it = mMediaStates.erase(it); ++sent;
     }
     auto* handler = gpBase->mpEngine->GetSound()->GetSoundHandler();
@@ -2654,7 +3604,7 @@ bool cLuxNetwork::ReplicateMedia(cLuxMap* map) {
         event.kind = i == 0 ? online::PresentationKind::GlobalVolume : online::PresentationKind::GlobalSpeed;
         event.values[0] = quantize(settings->GetEntry(eLuxGlobalVolumeType_Script, true)->GetVal());
         auto bytes = online::EncodePresentation(event);
-        if(bytes != mGlobalAudioBytes[i] && mSession.SendPresentation(event)) mGlobalAudioBytes[i] = std::move(bytes);
+        if(bytes != mGlobalAudioBytes[i] && mSession->SendPresentation(event)) mGlobalAudioBytes[i] = std::move(bytes);
     }
     return complete;
 }
@@ -2663,7 +3613,7 @@ void cLuxNetwork::ApplyMedia(cLuxMap* map, const online::MediaState& s) {
     auto previous = mMediaStates.find(key);
     if(s.kind == online::MediaKind::Music) {
         const int priority = int(s.id) - 1;
-        if(priority > gpBase->mpMusicHandler->GetMaxPrio()) { NetLog("[NET/MEDIA] Unsupported music priority"); mSession.Stop(); return; }
+        if(priority > gpBase->mpMusicHandler->GetMaxPrio()) { NetLog("[NET/MEDIA] Unsupported music priority"); mSession->Close(); return; }
         if(s.flags & 128) gpBase->mpMusicHandler->Stop(s.values[1] / 1000.0f, priority);
         else {
             gpBase->mpMusicHandler->Play(s.file, (s.flags & 1) != 0, s.values[0] / 1000.0f,
@@ -2671,7 +3621,7 @@ void cLuxNetwork::ApplyMedia(cLuxMap* map, const online::MediaState& s) {
             if(s.flags & 8) {
                 cMusicEntry* song = gpBase->mpEngine->GetSound()->GetMusicHandler()->GetCurrentSong();
                 if(song && song->mpStream && song->msFileName == s.file) {
-                    double position = (s.values[2] + mSession.Ping() * 0.5) / 1000.0;
+                    double position = (s.values[2] + mSession->Ping() * 0.5) / 1000.0;
                     const double length = song->mpStream->GetTotalTime();
                     if(length > 0) position = (s.flags & 1) ? std::fmod(position, length) : std::min(position, length);
                     song->mpStream->SetElapsedTime(position);
@@ -2708,7 +3658,7 @@ void cLuxNetwork::ApplyMedia(cLuxMap* map, const online::MediaState& s) {
             if(!ps) ps = world->CreateParticleSystem(s.name, s.file, cVector3f(s.values[8] / 1000.0f, s.values[9] / 1000.0f, s.values[10] / 1000.0f), (s.flags & 32) != 0);
             if(ps) { if(ps->GetUniqueID() < 0) ps->SetUniqueID(mNextMediaID++); mReplicaMediaIDs[key] = ps->GetUniqueID(); }
         }
-        if(!sound && !ps) { NetLog("[NET/MEDIA] Cannot create media: " + s.name + " file=" + s.file); mSession.Stop(); return; }
+        if(!sound && !ps) { NetLog("[NET/MEDIA] Cannot create media: " + s.name + " file=" + s.file); mSession->Close(); return; }
         iEntity3D* object = sound ? static_cast<iEntity3D*>(sound) : static_cast<iEntity3D*>(ps);
         if(object->GetEntityParent()) object->GetEntityParent()->RemoveChild(object);
         if(object->GetParent()) object->GetParent()->RemoveEntity(object);
@@ -2762,7 +3712,7 @@ void cLuxNetwork::UpdateMediaTest(cLuxMap* map, float elapsed) {
         effects->GetRadialBlur()->Reset(); effects->GetRadialBlur()->SetActive(false);
         cLuxEffectHandler_SaveData savedEffects; savedEffects.FromEffectHandler(effects);
         if(savedEffects.mfImageTrail_FadeSpeed != 0 || savedEffects.mfSepiaColor_FadeSpeed != 0 || savedEffects.mfRadialBlur_FadeSpeed != 0) {
-            NetLog("[NET/TEST] Effect reset left invalid checkpoint fade speeds FAILED"); mSession.Stop(); return;
+            NetLog("[NET/TEST] Effect reset left invalid checkpoint fade speeds FAILED"); mSession->Close(); return;
         }
         NetLog("[NET/TEST] Effect reset clears non-finite checkpoint fade speeds");
         auto* expired = world->CreateParticleSystem("online_media_expired_pointer", "ps_dust_falling.ps", cVector3f(1), false);
@@ -2772,7 +3722,7 @@ void cLuxNetwork::UpdateMediaTest(cLuxMap* map, float elapsed) {
         NetLog("[NET/TEST] Repeated particle destruction safely ignores stale owner pointer");
         auto* sound = world->CreateSoundEntity("online_media_fixture_sound", "ambience_wind_eerie.snt", false);
         auto* ps = world->CreateParticleSystem("online_media_fixture_particle", "ps_dust_falling.ps", cVector3f(1), false);
-        if(!sound || !ps) { NetLog("[NET/TEST] Media fixture creation FAILED"); mSession.Stop(); return; }
+        if(!sound || !ps) { NetLog("[NET/TEST] Media fixture creation FAILED"); mSession->Close(); return; }
         const cVector3f position = gpBase->mpPlayer2->GetCamera()->GetPosition() + cVector3f(0, 1, 0);
         sound->SetPosition(position); sound->SetIsSaved(true); sound->SetVolume(0.35f);
         ps->SetPosition(position); ps->SetIsSaved(true); ps->SetColor(cColor(0.8f, 0.5f, 0.7f, 1));
@@ -2793,7 +3743,7 @@ void cLuxNetwork::UpdateMediaTest(cLuxMap* map, float elapsed) {
     }
     if(mTestMediaSpawned && !mTestMediaChanged && elapsed > 12 && mTestMediaRestoreLogged) {
         auto* sound = world->GetSoundEntity("online_media_fixture_sound"); auto* ps = world->GetParticleSystem("online_media_fixture_particle");
-        if(!sound || !ps) { NetLog("[NET/TEST] Saved media missing after load FAILED"); mSession.Stop(); return; }
+        if(!sound || !ps) { NetLog("[NET/TEST] Saved media missing after load FAILED"); mSession->Close(); return; }
         sound->SetVolume(0.15f); ps->SetColor(cColor(0.15f, 0.8f, 0.3f, 1)); ps->SetPosition(ps->GetWorldPosition() + cVector3f(0.5f, 0, 0));
         gpBase->mpEffectHandler->GetScreenShake()->Start(0.05f, 0.5f, 0.1f, 0.1f, 1);
         map->RunScript("PlayGuiSound(\"ui_use_health\", 0.2f); FadeGlobalSoundVolume(0.8f, 0.25f); FadeGlobalSoundSpeed(1.1f, 0.25f);");
@@ -2820,7 +3770,7 @@ void cLuxNetwork::ReplicateLights(cLuxMap* map) {
         (world->GetFogActive() ? 1 : 0) | (world->GetFogCulling() ? 2 : 0), 0, 0}};
     for(int i = 0; i < 2; ++i) {
         auto bytes = online::EncodePresentation(fog[i]);
-        if(!bytes.empty() && bytes != mFogBytes[i] && mSession.SendPresentation(fog[i])) mFogBytes[i] = std::move(bytes);
+        if(!bytes.empty() && bytes != mFogBytes[i] && mSession->SendPresentation(fog[i])) mFogBytes[i] = std::move(bytes);
     }
     unsigned sent = 0;
     // Alcune mappe hanno più luci con lo stesso nome (29_orb_chamber: 22
@@ -2841,7 +3791,7 @@ void cLuxNetwork::ReplicateLights(cLuxMap* map) {
         event.values[5] = (light->IsVisible() ? 1 : 0) | (light->IsActive() ? 2 : 0);
         auto bytes = online::EncodePresentation(event);
         auto old = mLightBytes.find(event.text[0]);
-        if(sent < 64 && !bytes.empty() && (old == mLightBytes.end() || old->second != bytes) && mSession.SendPresentation(event)) {
+        if(sent < 64 && !bytes.empty() && (old == mLightBytes.end() || old->second != bytes) && mSession->SendPresentation(event)) {
             mLightBytes[event.text[0]] = std::move(bytes); ++sent;
         }
     }
@@ -2998,7 +3948,7 @@ const cVector3f kLeverSpot = kLeverTestOrigin + cVector3f(0, .01f, 0);
 const cVector3f kWheelSpot = kLeverTestOrigin + cVector3f(3, .01f, 0);
 }
 void cLuxNetwork::UpdateLeverTest(cLuxMap* map) {
-    if(!map || IsClientReplica() || !mSession.Connected() || !mSession.IsWorldApplied(mEpoch) || !gpBase->mpPlayer2 || mLeverTestStage >= 4) return;
+    if(!map || IsClientReplica() || !mSession->Connected() || !mSession->IsWorldApplied(mEpoch) || !gpBase->mpPlayer2 || mLeverTestStage >= 4) return;
     const auto now = std::chrono::steady_clock::now();
     if(!mLeverTestAt.time_since_epoch().count()) { mLeverTestAt = now; return; }
     const float elapsed = std::chrono::duration<float>(now - mLeverTestAt).count();
@@ -3205,7 +4155,7 @@ bool cLuxNetwork::UpdateLeverDrive(float timeStep) {
     return true;
 }
 void cLuxNetwork::UpdateGateTest(cLuxMap* map) {
-    if(!map || IsClientReplica() || !mSession.Connected() || !mSession.IsWorldApplied(mEpoch) || !gpBase->mpPlayer2 || mGateTestStage >= 4) return;
+    if(!map || IsClientReplica() || !mSession->Connected() || !mSession->IsWorldApplied(mEpoch) || !gpBase->mpPlayer2 || mGateTestStage >= 4) return;
     auto* area = static_cast<iLuxArea*>(map->GetEntityByName("PastFirstGate", eLuxEntityType_Area));
     iLuxEntity* lurker = map->GetEntityByName("waterlurker_2");
     if(!area || !lurker) { NetLog("[NET/TEST] FAILED gate fixture missing on " + map->GetName()); mGateTestStage = 4; return; }
@@ -3240,7 +4190,7 @@ void cLuxNetwork::UpdateGateTest(cLuxMap* map) {
 // and one late-created target moves once. Before fair scheduling the target sat
 // behind the movers forever (the "door still closed on the client" report).
 void cLuxNetwork::UpdateFairnessTest(cLuxMap* map) {
-    if(!map || !mSession.Connected() || !mSession.IsWorldApplied(mEpoch) || mFairnessTestStage >= 3) return;
+    if(!map || !mSession->Connected() || !mSession->IsWorldApplied(mEpoch) || mFairnessTestStage >= 3) return;
     const auto now = std::chrono::steady_clock::now();
     if(!mFairnessTestAt.time_since_epoch().count()) { mFairnessTestAt = now; return; }
     const cVector3f origin(100, 30, 100);
@@ -3282,7 +4232,7 @@ void cLuxNetwork::UpdateFairnessTest(cLuxMap* map) {
 // one prefix per save/load, and bucket_of_tar_1 kept an authoring drive path; either
 // made the inventory unsendable and the client never finished loading 22_torture_chancel.
 void cLuxNetwork::UpdateItemPathTest() {
-    if(!mSession.Connected() || !mSession.IsWorldApplied(mEpoch) || mItemPathTestDone) return;
+    if(!mSession->Connected() || !mSession->IsWorldApplied(mEpoch) || mItemPathTestDone) return;
     const tString expected = "graphics/item/lantern.tga";
     if(IsClientReplica()) {
         cLuxInventory_Item* item = gpBase->mpInventory->GetItem("online_qa_inflated_item");
@@ -3319,7 +4269,7 @@ void cLuxNetwork::UpdateItemPathTest() {
 // outside the map so only its hinge touches it; both roles extend the physics
 // world to it because the client simulates replicated props too.
 void cLuxNetwork::UpdateDoorTest(cLuxMap* map) {
-    if(!map || !mSession.Connected() || !mSession.IsWorldApplied(mEpoch) || mDoorTestStage == 5) return;
+    if(!map || !mSession->Connected() || !mSession->IsWorldApplied(mEpoch) || mDoorTestStage == 5) return;
     iPhysicsWorld* physics = map->GetPhysicsWorld();
     if(mDoorTestStage == 0) {
         const cVector3f min = physics->GetWorldSizeMin(), max = physics->GetWorldSizeMax();
@@ -3395,7 +4345,7 @@ void cLuxNetwork::DiagnoseLocalReplica(const online::PlayerState& local, std::ch
             mLastSnapLogAt = now;
             const auto poseAge = mSnapshots.empty() ? 0 : std::chrono::duration_cast<std::chrono::milliseconds>(now - mSnapshots.back().received).count();
             NetLog("[NET/DIAG] Local position snapped " + std::to_string(int(jump * 1000)) + " mm; pending_inputs=" +
-                std::to_string(mPrediction.Pending()) + " rtt_ms=" + std::to_string(mSession.Ping()) +
+                std::to_string(mPrediction.Pending()) + " rtt_ms=" + std::to_string(mSession->Ping()) +
                 " pose_age_ms=" + std::to_string(poseAge) + " vertical_pending=" + std::to_string(mVerticalPrediction.Pending() ? 1 : 0));
         }
     }
@@ -3421,18 +4371,24 @@ void cLuxNetwork::DiagnoseLocalReplica(const online::PlayerState& local, std::ch
 // still picture that looks like a crash. Also covers a host that stopped
 // sending without a load notice. The client's own load has its load screen.
 void cLuxNetwork::OnDraw(float afFrameTime) {
-    if(!IsClientReplica() || mClientLoadScreen || !mSession.Connected() || !gpBase->mpGameHudSet || !gpBase->mpDefaultFont ||
+    mFrameTimeAvg = mFrameTimeAvg <= 0 ? afFrameTime : mFrameTimeAvg * 0.95f + afFrameTime * 0.05f;
+    if(mSession->GetRole() != online::Role::Offline && gpBase->mpGameHudSet && gpBase->mpDefaultFont && gpBase->mpMapHandler->GetCurrentMap() &&
+        gpBase->mpEngine->GetUpdater()->GetCurrentContainerName() == "Default") {
+        DrawCompanions();
+        if(mOverlayOn) DrawNetOverlay();
+    }
+    if(!IsClientReplica() || mClientLoadScreen || !mSession->Connected() || !gpBase->mpGameHudSet || !gpBase->mpDefaultFont ||
         !gpBase->mpMapHandler->GetCurrentMap()) return;
     const wchar_t* text = NULL;
     const bool italian = ItalianText();
-    if(mSession.Loading()) text = italian ? _W("L'host sta caricando la mappa...") : _W("The host is loading the map...");
-    else if(mSession.ApplicationAgeMs() > 1500) text = italian ? _W("In attesa dell'host...") : _W("Waiting for the host...");
+    if(mSession->Loading()) text = italian ? _W("L'host sta caricando la mappa...") : _W("The host is loading the map...");
+    else if(mSession->ApplicationAgeMs() > 1500) text = italian ? _W("In attesa dell'host...") : _W("Waiting for the host...");
     if(!text) return;
     gpBase->mpGameHudSet->DrawFont(gpBase->mpDefaultFont, cVector3f(400, 540, 30), cVector2f(18, 18), cColor(0.9f, 0.9f),
         eFontAlign_Center, eGuiMaterial_FontNormal, text);
-    if(mSmokeSeconds && !mTestNoticeLogged[mSession.Loading() ? 0 : 1]) {
-        mTestNoticeLogged[mSession.Loading() ? 0 : 1] = true;
-        NetLog(mSession.Loading() ? "[NET/TEST] Client showed host loading notice" : "[NET/TEST] Client showed waiting for host notice");
+    if(mSmokeSeconds && !mTestNoticeLogged[mSession->Loading() ? 0 : 1]) {
+        mTestNoticeLogged[mSession->Loading() ? 0 : 1] = true;
+        NetLog(mSession->Loading() ? "[NET/TEST] Client showed host loading notice" : "[NET/TEST] Client showed waiting for host notice");
     }
 }
 // Regressions for the 2026-10-21 report. The host starts a real flashback (the
@@ -3444,7 +4400,7 @@ void cLuxNetwork::UpdateFlashbackTest(cLuxMap* map) {
         if(gpBase->mpPlayer2->GetEventMoveSpeedMul() < 0.99f) { mFlashbackSlowLogged = true; NetLog("[NET/TEST] PASS flashback slows the remote player too"); }
         else if(std::chrono::steady_clock::now() - mFlashbackTestAt > std::chrono::seconds(25)) { mFlashbackSlowLogged = true; NetLog("[NET/TEST] FAILED flashback did not slow the remote player"); }
     }
-    if(!map || !mSession.Connected() || !mSession.IsWorldApplied(mEpoch) || !gpBase->mpPlayer2 || mFlashbackTestStage >= 3) return;
+    if(!map || !mSession->Connected() || !mSession->IsWorldApplied(mEpoch) || !gpBase->mpPlayer2 || mFlashbackTestStage >= 3) return;
     const auto now = std::chrono::steady_clock::now();
     if(!mFlashbackTestAt.time_since_epoch().count()) { mFlashbackTestAt = now; return; }
     if(IsClientReplica()) {
@@ -3493,7 +4449,7 @@ void cLuxNetwork::UpdateFlashbackTest(cLuxMap* map) {
     }
 }
 void cLuxNetwork::UpdateStairsTest(cLuxMap* map,float dt) {
-    if(!map || !mSession.Connected() || !mSession.IsWorldApplied(mEpoch) || !gpBase->mpPlayer2) return;
+    if(!map || !mSession->Connected() || !mSession->IsWorldApplied(mEpoch) || !gpBase->mpPlayer2) return;
     if(!mStairsBuilt) {
         auto* world=map->GetPhysicsWorld();
         world->SetWorldSize(cVector3f(-200,-100,-200),cVector3f(200,100,200));
@@ -3564,7 +4520,7 @@ void cLuxNetwork::UpdateStairsTest(cLuxMap* map,float dt) {
     SendLocalInput(input,dt);
 }
 void cLuxNetwork::UpdateEffectsTest(cLuxMap* map) {
-    if(!map || !mSession.Connected() || !mSession.IsWorldApplied(mEpoch) || !gpBase->mpPlayer2) return;
+    if(!map || !mSession->Connected() || !mSession->IsWorldApplied(mEpoch) || !gpBase->mpPlayer2) return;
     const auto now=std::chrono::steady_clock::now();
     auto* effects=gpBase->mpEffectHandler;
     auto* vision=effects->GetEmotionFlash();

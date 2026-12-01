@@ -217,10 +217,15 @@ void cLuxArea_Liquid::DoBuoyancyOnBody(iPhysicsBody *apBody, float afSurfaceY, b
 	// grab constraint). Asking only P1 meant a crate P2 dragged into water got
 	// buoyancy switched on underneath P2's grab, and the prop jittered or tore
 	// out of their hands.
-	if(gpBase->mpPlayer2 && gpBase->mpPlayer2->GetCurrentStateData()->AllowBuoyancy(apBody)==false)
+	// Online up to 4 players: any holder.
 	{
-		apBody->SetBuoyancyActive(false);
-		return;
+		cLuxPlayer *vPlayers[4]; const int lPlayers = CoopPlayers(vPlayers, 4);
+		for(int i=0; i<lPlayers; ++i)
+			if(vPlayers[i] != gpBase->mpPlayer && vPlayers[i]->GetCurrentStateData()->AllowBuoyancy(apBody)==false)
+			{
+				apBody->SetBuoyancyActive(false);
+				return;
+			}
 	}
 
 	///////////////////////////////
@@ -244,10 +249,13 @@ void cLuxArea_Liquid::DoBuoyancyOnBody(iPhysicsBody *apBody, float afSurfaceY, b
 	// Coop: this is a range cull for a near-camera detail, so use whichever
 	// player is closest. Culling on P1 alone left props sitting dead still on a
 	// flat surface in front of a P2 standing at the water on their own.
-	if(gpBase->mpPlayer2)
 	{
-		float fDistSqr2 = cMath::Vector3DistSqr(gpBase->mpPlayer2->GetCamera()->GetPosition(), apBody->GetLocalPosition());
-		if(fDistSqr2 < fDistSqr) fDistSqr = fDistSqr2;
+		cLuxPlayer *vPlayers[4]; const int lPlayers = CoopPlayers(vPlayers, 4);
+		for(int i=0; i<lPlayers; ++i)
+		{
+			float fDistSqr2 = cMath::Vector3DistSqr(vPlayers[i]->GetCamera()->GetPosition(), apBody->GetLocalPosition());
+			if(fDistSqr2 < fDistSqr) fDistSqr = fDistSqr2;
+		}
 	}
 	if(mbHasWaves && fDistSqr < mfMaxWaveDistanceSqr)
 	{
@@ -276,9 +284,10 @@ void cLuxArea_Liquid::DoBuoyancyOnCharBody(iCharacterBody *apCharBody, float afS
 	// branch, and its GetUserData() is blind-cast to iLuxEnemy*. Net effect was
 	// that P2 never got wet at all: full dry running speed through water, dry
 	// footstep sounds, and no entry splash.
-	if(gpBase->mpPlayer2 && apCharBody == gpBase->mpPlayer2->GetCharacterBody())
 	{
-		pPlayer = gpBase->mpPlayer2;
+		// Online up to 4 players: whoever owns this body.
+		cLuxPlayer *vPlayers[4]; const int lPlayers = CoopPlayers(vPlayers, 4);
+		for(int i=0; i<lPlayers; ++i) if(apCharBody == vPlayers[i]->GetCharacterBody()) pPlayer = vPlayers[i];
 	}
 
 	//////////////////////////////////

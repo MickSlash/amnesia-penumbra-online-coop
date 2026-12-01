@@ -451,6 +451,18 @@ public:
 
 //----------------------------------------------
 
+// Online fino a 4 giocatori: lo stato di ogni giocatore oltre P2, con il suo
+// ID di rete e l'identità del PC (per restituirlo a chi rientra). I
+// salvataggi della 0.6.3 non lo hanno e restano validi.
+class cLuxCoopPlayer_SaveData : public iSerializable
+{
+	kSerializableClassInit(cLuxCoopPlayer_SaveData)
+public:
+	int mlId;
+	tString msIdentity;
+	cLuxPlayer_SaveData mData;
+};
+
 class cLuxSaveGame_SaveData: public iSerializable
 {
 	kSerializableClassInit(cLuxSaveGame_SaveData)
@@ -479,6 +491,7 @@ public:
 	int mlCoopDualMonitor;
 	bool mbHasPlayer2;
 	cLuxPlayer_SaveData mPlayer2;
+	cContainerVec<cLuxCoopPlayer_SaveData> mvExtraPlayers;
 
     tString msMapFolder;
 	cLuxSavedMap mMap;

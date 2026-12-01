@@ -2,17 +2,17 @@
 
 [![CI](https://github.com/MickSlash/amnesia-penumbra-online-coop/actions/workflows/ci.yml/badge.svg)](https://github.com/MickSlash/amnesia-penumbra-online-coop/actions/workflows/ci.yml)
 
-Play **Amnesia: The Dark Descent** with a friend, **online**, through the whole original
-campaign. Experimental two-player co-op built on the open-source HPL engines that
-Frictional Games released under the GPL.
+Play **Amnesia: The Dark Descent** with up to three friends, **online**, through the whole
+original campaign. Experimental co-op for 2 to 4 players (4 players since v0.7.0) built on
+the open-source HPL engines that Frictional Games released under the GPL.
 
 One player hosts and runs the real game: physics, monster AI, scripts and saves. The other
-player joins, sends their input and sees the host's world replicated in real time, with
+players join, sends their input and sees the host's world replicated in real time, with
 their own movement predicted locally so it does not feel laggy.
 
 | Folder | Game | Engine | Status |
 | --- | --- | --- | --- |
-| [`amnesia/`](amnesia/README.md) | Amnesia: The Dark Descent | HPL2 (64-bit fork) | **Playable**, experimental |
+| [`amnesia/`](amnesia/README.md) | Amnesia: The Dark Descent | HPL2 (64-bit fork) | **Playable**, experimental 0.7.0 (2-4 players) |
 | [`penumbra/`](penumbra/README.md) | Penumbra: Overture | HPL1 | Experimental 0.7 |
 | [`bunker/`](bunker/README.md) | Amnesia: The Bunker | official add-on + bridge | Early work in progress, not playable yet |
 
@@ -24,6 +24,12 @@ their own movement predicted locally so it does not feel laggy.
 ### What works
 
 - The original campaign for two players, started fresh or continued from a save.
+- **New in v0.7.0: 2, 3 or 4 players.** A pre-game lobby with nicknames, Ready and
+  ping; each player in a muted colour, with their nickname shown above them when you
+  look at them; enemies, triggers, shared death, saves and level changes handle every
+  player. With 3-4 players a player who drops for more than 45 s no longer pauses the
+  others and gets their character back on return. Tested with 2, 3 and 4 game instances
+  on one PC, not yet by four people (see [amnesia/README.md](amnesia/README.md)).
 - Shared inventory, journal, notes and diaries; both players can use items.
 - Physics objects, doors (including ones broken by monsters), levers, lamps, enemies,
   sounds, music, particles and scripted events are all replicated from the host.

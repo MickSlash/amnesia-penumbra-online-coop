@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 project(AmnesiaNetworkTests LANGUAGES C CXX)
 add_subdirectory(../../third_party/enet enet)
-add_executable(NetworkTests NetworkTests.cpp ../../amnesia/src/game/network/NetSession.cpp)
+add_executable(NetworkTests NetworkTests.cpp ../../amnesia/src/game/network/NetSession.cpp ../../amnesia/src/game/network/HostTransport.cpp)
 target_include_directories(NetworkTests PRIVATE ../../third_party/enet/include)
 target_compile_features(NetworkTests PRIVATE cxx_std_14)
 target_link_libraries(NetworkTests PRIVATE enet)

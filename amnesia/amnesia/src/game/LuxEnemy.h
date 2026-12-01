@@ -381,6 +381,9 @@ public:
     // Smoke-test probe: real Newton occlusion and the two-player target selector.
     // The caller must keep the enemy disabled; all temporary bodies are removed.
     bool TestCoopVisibility();
+    // QA a più giocatori: il nemico al centro, il giocatore k a 2 m e gli
+    // altri a 9 m; il bersaglio dev'essere k, per ogni k. Sopra la mappa.
+    bool TestPartyTargeting(std::string& report);
 
 	//////////////////////
 	//General

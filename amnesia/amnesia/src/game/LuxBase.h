@@ -154,6 +154,15 @@ typedef std::vector<cLuxCustomStorySettings*> tCustomStorySettingsVec;
 
 //----------------------------------------------
 
+// Tutti i giocatori della partita (al più 4): P1, P2 e, online, gli altri
+// ospiti (sull'host) o i loro avatar (sul client). Restituisce quanti.
+int CoopPlayers(cLuxPlayer** apOut, int alMax);
+// ID stabile del giocatore, 1..4 (1 = P1/host; online l'ID di rete, in
+// locale 2 = P2), anche durante uno scambio act-as. 0 se NULL.
+int CoopPlayerId(const cLuxPlayer* apPlayer);
+// Il giocatore con quell'ID, o NULL.
+cLuxPlayer* CoopPlayerById(int alId);
+
 class cLuxBase
 {
 public:	

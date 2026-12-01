@@ -105,8 +105,12 @@ void cLuxArea_Insanity::OnUpdate(float afTimeStep)
 	// only ever tested P1, so P2 walked through insanity areas without ever
 	// setting one off. cLuxInsanityHandler is global, so it stays one event
 	// per trigger no matter who walked in.
-	bool bAnyPlayerInside = CollidesWithPlayer(gpBase->mpPlayer) ||
-							(gpBase->mpPlayer2 != NULL && CollidesWithPlayer(gpBase->mpPlayer2));
+	// Online up to 4 players.
+	bool bAnyPlayerInside = false;
+	{
+		cLuxPlayer *vPlayers[4]; const int lPlayers = CoopPlayers(vPlayers, 4);
+		for(int i=0; i<lPlayers && !bAnyPlayerInside; ++i) bAnyPlayerInside = CollidesWithPlayer(vPlayers[i]);
+	}
 
 	if(bAnyPlayerInside)
 	{

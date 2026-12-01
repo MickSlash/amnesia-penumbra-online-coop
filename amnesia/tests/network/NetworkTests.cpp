@@ -4,6 +4,7 @@
 #include "../../amnesia/src/game/network/ScriptPreloads.h"
 #include "../../amnesia/src/game/network/CrashDiagnostics.h"
 #include "../../amnesia/src/game/network/MessageBridge.h"
+#include "../../amnesia/src/game/network/HostTransport.h"
 #include <mutex>
 #include <chrono>
 #include <iostream>
@@ -459,6 +460,10 @@ static void SnapshotReliableHoleTest() {
     auto send=[&](const std::vector<uint8_t>& bytes,uint8_t channel,uint32_t flags) {
         Check(enet_peer_send(peer,channel,enet_packet_create(bytes.data(),bytes.size(),flags))==0,"raw server send");
     };
+    // Avviso di caricamento non sequenziato arrivato prima del Welcome (jitter):
+    // il client non ancora pronto lo ignora e non chiude il collegamento.
+    { std::vector<uint8_t> loading = {'A','O',uint8_t(ProtocolVersion >> 8),uint8_t(ProtocolVersion),uint8_t(Message::Loading)};
+      send(loading,0,ENET_PACKET_FLAG_UNSEQUENCED); pump(60); Check(client.AttemptActive() && !client.Connected(),"early unsequenced loading notice ignored before Welcome"); }
     Snapshot state; state.epoch=1;
     auto welcome=EncodeSnapshot(state); welcome.resize(19); std::fill(welcome.begin()+5,welcome.end(),uint8_t(0));
     welcome[4]=uint8_t(Message::Welcome); welcome[8]=2; welcome[16]=1; welcome[17]=uint8_t(27049>>8); welcome[18]=uint8_t(27049 & 0xff);
@@ -803,10 +808,69 @@ static void MessageBridgeTransportTest() {
     client.Stop(); clientBridge.Stop(); host.Stop(); hostBridge.Stop();
     std::cout << "PASS: ENet session, leave and rejoin through the Steam message bridge\n";
 }
+// Protocollo 20: un host con piÃ¹ ospiti su un solo socket (HostTransport).
+static void MultiPeerTest() {
+    // Snapshot da 2 a 4 giocatori con ID distinti, l'host sempre primo.
+    Snapshot four; four.epoch = 3; four.sequence = 9; four.playerCount = 4;
+    for(int i = 0; i < 4; ++i) { four.players[i].x = 1000 * (i + 1); }
+    four.players[2].id = 4; four.players[3].id = 3;
+    auto bytes = EncodeSnapshot(four); Snapshot read;
+    Check(bytes.size() == 18 + 4 * 72 && DecodeSnapshot(bytes.data(), bytes.size(), read) && read.playerCount == 4 &&
+        read.players[2].id == 4 && read.players[2].x == 3000 && read.IndexOf(3) == 3, "four player snapshot roundtrip");
+    auto life = EncodeLife(four); Check(DecodeLife(life.data(), life.size(), read) && read.playerCount == 4, "four player life roundtrip");
+    four.players[3].id = 4; Check(EncodeSnapshot(four).empty(), "duplicate player IDs rejected"); four.players[3].id = 3;
+    four.players[0].id = 2; four.players[1].id = 1; Check(EncodeSnapshot(four).empty(), "host must be first"); four.players[0].id = 1; four.players[1].id = 2;
+    four.playerCount = 5; Check(EncodeSnapshot(four).empty(), "at most four players"); four.playerCount = 1; Check(EncodeSnapshot(four).empty(), "at least two players");
+    // Roster della lobby e nickname.
+    LobbyState lobby; lobby.capacity = 4; lobby.players = {{1, true, true, 0, "Michael"}, {2, false, true, 35, "Friend A"}, {3, true, false, 0, ""}};
+    bytes = EncodeLobby(lobby); LobbyState lobbyRead;
+    Check(DecodeLobby(bytes.data(), bytes.size(), lobbyRead) && lobbyRead.players.size() == 3 && lobbyRead.players[1].name == "Friend A" &&
+        lobbyRead.players[1].ping == 35 && !lobbyRead.players[1].ready && lobbyRead.players[0].ready && !lobbyRead.players[2].connected, "lobby roster roundtrip");
+    for(size_t n = 0; n < bytes.size(); ++n) Check(!DecodeLobby(bytes.data(), n, lobbyRead), "truncated lobby");
+    Check(!ValidName(" lead") && !ValidName("trail ") && !ValidName("") && !ValidName(std::string(25, 'a')) && !ValidName("a\tb") && ValidName("Friend B"), "nickname validation");
+    lobby.players[1].name = "bad\x01"; Check(EncodeLobby(lobby).empty(), "invalid nickname not encoded");
+    // Tre posti, due aperti: il terzo ospite viene rifiutato.
+    Session g1(Log), g2(Log), g3(Log), c1(Log), c2(Log), c3(Log);
+    HostTransport transport(Log); transport.SetOpenSlots(2);
+    Check(transport.Start(27061, {&g1, &g2, &g3}), "multi-peer host start");
+    c1.SetLocalName("Alpha"); c2.SetLocalName("Bravo"); c3.SetLocalName("Charlie");
+    auto pump = [&](int ms) {
+        const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+        do { transport.Poll(); c1.Poll(); c2.Poll(); c3.Poll(); std::this_thread::sleep_for(std::chrono::milliseconds(1)); }
+        while(std::chrono::steady_clock::now() < until);
+    };
+    Check(c1.StartClient("127.0.0.1", 27061), "first guest connects"); pump(150);
+    Check(c2.StartClient("127.0.0.1", 27061), "second guest connects"); pump(150);
+    Check(c3.StartClient("127.0.0.1", 27061), "third guest connects"); pump(300);
+    Check(c1.Connected() && c1.GuestPlayerId() == 2 && g1.Connected(), "first guest gets ID 2");
+    Check(c2.Connected() && c2.GuestPlayerId() == 3 && g2.Connected(), "second guest gets ID 3");
+    Check(!c3.Connected() && !g3.Connected() && transport.ConnectedGuests() == 2, "guest beyond the open slots rejected");
+    Check(g1.RemoteName() == "Alpha" && g2.RemoteName() == "Bravo", "guest nicknames reach the host");
+    // Comandi isolati: ogni sessione riceve solo quelli del proprio peer.
+    MapState map; map.epoch = 5; map.fingerprint = 1; map.file = "maps/test.map";
+    Check(g1.SendMap(map) && g2.SendMap(map), "map to both guests"); pump(50);
+    Check(c1.SendMapReady(5) && c2.SendMapReady(5), "both guests map ready"); pump(50);
+    PlayerInput a, b, got; a.epoch = b.epoch = 5; a.sequence = b.sequence = 1; a.forward = 1000; b.forward = -1000;
+    Check(c1.SendInput(a) && c2.SendInput(b), "guests send input"); pump(50);
+    Check(g1.ReadInput(got) && got.forward == 1000 && g2.ReadInput(got) && got.forward == -1000, "inputs stay with their own guest");
+    lobby.players[1].name = "Friend A"; Check(g1.SendLobby(lobby), "host sends roster"); pump(50);
+    Check(c1.ReadLobby(lobbyRead) && lobbyRead.players.size() == 3 && !c2.ReadLobby(lobbyRead), "roster goes to its guest only");
+    // Rientro: lo stesso ospite (stessa identitÃ ) riprende il suo ID.
+    const uint64_t identity = c2.LocalIdentity();
+    c2.Stop(); pump(300);
+    Check(!g2.Connected() && g1.Connected(), "one guest leaving keeps the others");
+    Session again(Log); again.SetLocalIdentity(identity);
+    Check(again.StartClient("127.0.0.1", 27061, true), "guest reconnects");
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
+    do { transport.Poll(); c1.Poll(); again.Poll(); std::this_thread::sleep_for(std::chrono::milliseconds(1)); } while(std::chrono::steady_clock::now() < until);
+    Check(again.Connected() && again.GuestPlayerId() == 3 && g2.Connected(), "returning guest keeps ID 3");
+    transport.Stop();
+    std::cout << "PASS: multi-peer host with per-guest sessions, IDs, nicknames, roster and rejoin\n";
+}
 int main(int argc, char** argv) {
 #ifdef _WIN32
     // ENet chiede il timer a 1 ms a ogni enet_initialize e lo rilascia a ogni
-    // enet_deinitialize: dopo molti avvii e arresti Windows può lasciare Sleep a
+    // enet_deinitialize: dopo molti avvii e arresti Windows puÃ² lasciare Sleep a
     // 15,6 ms e i comandi scadono (250 ms) nelle prove con pause brevi.
     timeBeginPeriod(1);
 #endif
@@ -823,6 +887,7 @@ int main(int argc, char** argv) {
     if(argc == 1) PropMotionTransportTest();
     if(argc == 1) BunchedInputTransportTest();
     if(argc == 1) MessageBridgeTransportTest();
+    if(argc == 1) MultiPeerTest();
     InputBatchCodecTest();
     InputQueueTest();
     ScriptPreloadTest();
@@ -843,7 +908,7 @@ int main(int argc, char** argv) {
     Snapshot snapshot; snapshot.epoch = 1; snapshot.sequence = 17; snapshot.players[0].x = -54321;
     snapshot.players[1].verticalSpeed=4567; snapshot.players[1].verticalAcceleration=-20000; snapshot.players[1].jumpSpeed=4666; snapshot.players[1].grounded=1;
     auto stateBytes = EncodeSnapshot(snapshot); Snapshot stateRead;
-    Check(stateBytes.size() == 159 && DecodeSnapshot(stateBytes.data(), stateBytes.size(), stateRead) &&
+    Check(stateBytes.size() == 162 && DecodeSnapshot(stateBytes.data(), stateBytes.size(), stateRead) &&
         stateRead.players[0].x == -54321 && stateRead.sequence == 17, "signed snapshot roundtrip");
     Check(stateRead.players[1].verticalSpeed==4567 && stateRead.players[1].verticalAcceleration==-20000 && stateRead.players[1].jumpSpeed==4666 && stateRead.players[1].grounded==1,"vertical motor state roundtrip");
     snapshot.players[1].grounded=2; Check(EncodeSnapshot(snapshot).empty(),"grounded flag bounded"); snapshot.players[1].grounded=1;
@@ -913,7 +978,7 @@ int main(int argc, char** argv) {
     for(size_t n = 0; n < storyBytes.size(); ++n) Check(!DecodePresentation(storyBytes.data(), n, storyRead), "truncated story event");
     storyBytes.push_back(0); Check(!DecodePresentation(storyBytes.data(), storyBytes.size(), storyRead), "story trailing byte");
     story.text[0] = "../secret.ogg"; Check(EncodePresentation(story).empty(), "story asset traversal rejected");
-    story.text[0] = "voice/test.ogg"; story.target = 3; Check(EncodePresentation(story).empty(), "story recipient bounded");
+    story.text[0] = "voice/test.ogg"; story.target = 4; Check(!EncodePresentation(story).empty(), "story recipient up to player 4"); story.target = 5; Check(EncodePresentation(story).empty(), "story recipient bounded");
     story = Presentation(); story.epoch = 1; story.kind = PresentationKind::SanityGain; story.target = 2;
     storyBytes = EncodePresentation(story);
     Check(DecodePresentation(storyBytes.data(),storyBytes.size(),storyRead) && storyRead.kind==PresentationKind::SanityGain && storyRead.target==2,"client objective flash roundtrip");
@@ -981,7 +1046,7 @@ int main(int argc, char** argv) {
                         input.epoch = activeMap.epoch; session.SendMapReady(activeMap.epoch); worldApplied = false;
                     }
                     // Come un client vero: l'host simula l'input solo dopo la
-                    // conferma che il mondo della mappa è stato applicato.
+                    // conferma che il mondo della mappa Ã¨ stato applicato.
                     if(input.epoch && !worldApplied && session.IsWorldReady(input.epoch)) worldApplied = session.SendWorldApplied(input.epoch);
                     { EntityState e; while(session.ReadEntity(e)) {} MediaState m; while(session.ReadMedia(m)) {} Presentation pr; while(session.ReadPresentation(pr)) {} Snapshot l; while(session.ReadLife(l)) {} }
                     const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();

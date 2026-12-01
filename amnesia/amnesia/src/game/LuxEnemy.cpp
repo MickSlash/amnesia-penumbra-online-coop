@@ -1012,8 +1012,7 @@ void iLuxEnemy::OnKilled()
 	SetIsSeenByPlayer(false);
 
 	RemoveTerrorFromAllPlayers();
-	gpBase->mpPlayer->StopTerrorSound();
-	if(gpBase->mpPlayer2) gpBase->mpPlayer2->StopTerrorSound();
+	{ cLuxPlayer *pAll[4]; const int lCount = CoopPlayers(pAll, 4); for(int i=0; i<lCount; ++i) pAll[i]->StopTerrorSound(); }
 
 	for(int i=0; i<eLuxEnemyMusic_LastEnum; ++i)
 		gpBase->mpMusicHandler->RemoveEnemy((eLuxEnemyMusic)i, this);
@@ -1451,8 +1450,7 @@ void iLuxEnemy::SetPossessed(bool abX)
 		//sound that only stops once terror decays to zero, so stop it outright --
 		//exactly what OnKilled does.
 		RemoveTerrorFromAllPlayers();
-		if(gpBase->mpPlayer)  gpBase->mpPlayer->StopTerrorSound();
-		if(gpBase->mpPlayer2) gpBase->mpPlayer2->StopTerrorSound();
+		{ cLuxPlayer *pAll[4]; const int lCount = CoopPlayers(pAll, 4); for(int i=0; i<lCount; ++i) pAll[i]->StopTerrorSound(); }
 
 		//cLuxPlayerSanity::UpdateCheckEnemySeen skips any enemy that fails this.
 		mbSanityDecreaseBeforePossess = mbCausesSanityDecrease;
@@ -2276,11 +2274,11 @@ void iLuxEnemy::UpdateDarknessGlow(float afTimeStep)
 		//////////////////////////////
 		// Coop: the glow is a viewer effect, so check BOTH players' cameras
 		// and use the closest one that has the enemy in its frustum.
-		cLuxPlayer *pViewers[2] = { gpBase->mpPlayer, gpBase->mpPlayer2 };
+		cLuxPlayer *pViewers[4]; const int lViewers = CoopPlayers(pViewers, 4);
 		cLuxPlayer *pBestViewer = NULL;
 		float fBestDistSqrt = 0;
 
-		for(int i=0; i<2; ++i)
+		for(int i=0; i<lViewers; ++i)
 		{
 			cLuxPlayer *pViewer = pViewers[i];
 			if(pViewer==NULL || pViewer->GetCamera()==NULL) continue;
@@ -2360,12 +2358,16 @@ void iLuxEnemy::UpdateHallucination(float afTimeStep)
 {
 	if(mbHallucination==false || mfHealth <= 0) return;
 
-	// Coop: EITHER player getting close dispels the hallucination.
+	// Coop: ANY player getting close dispels the hallucination.
 	float fDistSqr = cMath::Vector3DistSqr(mpCharBody->GetPosition(), gpBase->mpPlayer->GetCharacterBody()->GetPosition());
-	if(gpBase->mpPlayer2 && gpBase->mpPlayer2->GetCharacterBody())
 	{
-		float fDistSqrP2 = cMath::Vector3DistSqr(mpCharBody->GetPosition(), gpBase->mpPlayer2->GetCharacterBody()->GetPosition());
-		if(fDistSqrP2 < fDistSqr) fDistSqr = fDistSqrP2;
+		cLuxPlayer *pAll[4]; const int lCount = CoopPlayers(pAll, 4);
+		for(int i=0; i<lCount; ++i)
+		{
+			if(pAll[i]->GetCharacterBody()==NULL) continue;
+			float fOther = cMath::Vector3DistSqr(mpCharBody->GetPosition(), pAll[i]->GetCharacterBody()->GetPosition());
+			if(fOther < fDistSqr) fDistSqr = fOther;
+		}
 	}
 	if(fDistSqr < mfHallucinationEndDist * mfHallucinationEndDist)
 	{
@@ -2424,19 +2426,15 @@ void iLuxEnemy::UpdateAlignEntityWithGroundRay(float afTimeStep)
 
 cLuxPlayer* iLuxEnemy::GetTargetPlayer()
 {
-	cLuxPlayer *pP2 = gpBase->mpPlayer2;
-
 	////////////////////////////////
-	// No coop (or no P2): always Player 1. Also catches a stale pointer left
-	// behind after P2 was destroyed — compared, never dereferenced.
-    if((gpBase->mpMapHandler->GetCoopMode()==false && !(gpBase->mpNetwork && gpBase->mpNetwork->HasNetworkPlayers())) || pP2==NULL || pP2->GetCharacterBody()==NULL)
-	{
-		mpTargetPlayer = gpBase->mpPlayer;
-	}
-	else if(mpTargetPlayer != gpBase->mpPlayer && mpTargetPlayer != pP2)
-	{
-		mpTargetPlayer = gpBase->mpPlayer;
-	}
+	// No coop (or no other player): always Player 1. Also catches a stale
+	// pointer left behind after a player was destroyed — compared, never
+	// dereferenced. Online, every player of the session (up to 4) counts.
+	cLuxPlayer *pAll[4]; const int lCount = CoopPlayers(pAll, 4);
+	const bool bCoop = gpBase->mpMapHandler->GetCoopMode() || (gpBase->mpNetwork && gpBase->mpNetwork->HasNetworkPlayers());
+	bool bKnown = false;
+	for(int i=0; i<lCount; ++i) if(pAll[i]==mpTargetPlayer && pAll[i]->GetCharacterBody()) bKnown = true;
+	if(bCoop==false || lCount < 2 || bKnown==false) mpTargetPlayer = gpBase->mpPlayer;
 
 	return mpTargetPlayer;
 }
@@ -2515,6 +2513,41 @@ bool iLuxEnemy::TestCoopVisibility()
     return visible && only2 && only1 && hidden;
 }
 
+bool iLuxEnemy::TestPartyTargeting(std::string& report)
+{
+	cLuxPlayer *vAll[4]; const int lAll = CoopPlayers(vAll, 4);
+	if(lAll < 2) { report = "players<2"; return false; }
+	auto* physics = mpMap->GetWorld()->GetPhysicsWorld();
+	const cVector3f oldMin = physics->GetWorldSizeMin(), oldMax = physics->GetWorldSizeMax();
+	cVector3f probeMin = oldMin, probeMax = oldMax;
+	probeMin.x = std::min(probeMin.x, -12.0f); probeMin.z = std::min(probeMin.z, -12.0f);
+	probeMax.x = std::max(probeMax.x, 12.0f); probeMax.z = std::max(probeMax.z, 12.0f); probeMax.y = std::max(probeMax.y, 60.0f);
+	physics->SetWorldSize(probeMin, probeMax);
+	cVector3f vSaved[4]; for(int i=0; i<lAll; ++i) vSaved[i] = vAll[i]->GetCharacterBody()->GetPosition();
+	const cVector3f enemyPos = mpCharBody->GetPosition();
+	const float oldRange = mfSightRange, oldDarkRange = mfDarknessSightRange, oldFOV = mfFOV, oldTimer = mfRetargetCount;
+	auto* oldTarget = mpTargetPlayer; const cVector3f oldKnownPos = mvLastKnownPlayerPos; const bool oldDetected = mbPlayerDetected;
+	mpCharBody->SetPosition(cVector3f(0, 51, 0)); mfSightRange = mfDarknessSightRange = 30; mfFOV = k2Pif;
+	bool bAll = true; report.clear();
+	for(int k=0; k<lAll; ++k)
+	{
+		for(int i=0; i<lAll; ++i)
+		{
+			const float fAngle = i * k2Pif / lAll, fDist = i == k ? 2.0f : 9.0f;
+			vAll[i]->GetCharacterBody()->SetPosition(cVector3f(cos(fAngle) * fDist, 51, sin(fAngle) * fDist));
+		}
+		mbPlayerDetected = true; mfRetargetCount = 0; UpdateTargetPlayer(1);
+		const bool bOk = GetTargetPlayer() == vAll[k];
+		bAll = bAll && bOk;
+		report += " id" + cString::ToString(CoopPlayerId(vAll[k])) + "=" + (bOk ? "1" : "0");
+	}
+	for(int i=0; i<lAll; ++i) vAll[i]->GetCharacterBody()->SetPosition(vSaved[i]);
+	mpCharBody->SetPosition(enemyPos); physics->SetWorldSize(oldMin, oldMax);
+	mfSightRange = oldRange; mfDarknessSightRange = oldDarkRange; mfFOV = oldFOV;
+	mfRetargetCount = oldTimer; mpTargetPlayer = oldTarget; mvLastKnownPlayerPos = oldKnownPos; mbPlayerDetected = oldDetected;
+	return bAll;
+}
+
 bool iLuxEnemy::CanDetectPlayerNow(cLuxPlayer *apPlayer)
 {
 	if(apPlayer==NULL || apPlayer->GetCharacterBody()==NULL || apPlayer->IsDead()) return false;
@@ -2531,27 +2564,30 @@ bool iLuxEnemy::CanDetectPlayerNow(cLuxPlayer *apPlayer)
 
 void iLuxEnemy::UpdateTargetPlayer(float afTimeStep)
 {
-	cLuxPlayer *pP1 = gpBase->mpPlayer;
-	cLuxPlayer *pP2 = gpBase->mpPlayer2;
-
-	// Validates the pointer and resolves to P1 when coop is off / P2 is gone.
+	// Validates the pointer and resolves to P1 when coop is off / others are gone.
 	cLuxPlayer *pCurrent = GetTargetPlayer();
 
-    if((gpBase->mpMapHandler->GetCoopMode()==false && !(gpBase->mpNetwork && gpBase->mpNetwork->HasNetworkPlayers())) || pP2==NULL || pP2->GetCharacterBody()==NULL) return;
+	cLuxPlayer *pAll[4]; const int lAll = CoopPlayers(pAll, 4);
+	if((gpBase->mpMapHandler->GetCoopMode()==false && !(gpBase->mpNetwork && gpBase->mpNetwork->HasNetworkPlayers())) || lAll < 2) return;
 
 	////////////////////////////////
-	// Dead players are never targets (with shared death both go down
-	// together, but be safe about the in-between frames).
-	bool bP1Alive = pP1->IsDead()==false;
-	bool bP2Alive = pP2->IsDead()==false;
-
-	if(bP1Alive != bP2Alive)
+	// Candidates: players with a body who are alive and in the session. Dead
+	// players (and absent online ones) are never targets.
+	cLuxPlayer *pAlive[4]; int lAlive = 0;
+	for(int i=0; i<lAll; ++i)
 	{
-		mpTargetPlayer = bP1Alive ? pP1 : pP2;
+		if(pAll[i]->GetCharacterBody()==NULL || pAll[i]->IsDead()) continue;
+		if(gpBase->mpNetwork && gpBase->mpNetwork->PlayerAbsent(pAll[i])) continue;
+		pAlive[lAlive++] = pAll[i];
+	}
+
+	if(lAlive == 1)
+	{
+		mpTargetPlayer = pAlive[0];
 		if(pCurrent != mpTargetPlayer) pCurrent->RemoveTerrorEnemy(this);
 		return;
 	}
-	if(bP1Alive==false) { mpTargetPlayer = pP1; return; }
+	if(lAlive == 0) { mpTargetPlayer = gpBase->mpPlayer; return; }
 
 	////////////////////////////////
 	// Only re-evaluate every so often — sensing runs in between, and
@@ -2560,38 +2596,54 @@ void iLuxEnemy::UpdateTargetPlayer(float afTimeStep)
 	if(mfRetargetCount > 0) return;
 	mfRetargetCount = 0.75f;
 
-	bool bSee1 = CanDetectPlayerNow(pP1);
-	bool bSee2 = CanDetectPlayerNow(pP2);
-
-	float fDist1 = DistToChar(pP1->GetCharacterBody());
-	float fDist2 = DistToChar(pP2->GetCharacterBody());
+	float fDist[4]; bool bSee[4]; int lSeen = 0, lNearestSeen = -1, lNearest = 0, lCurrent = -1;
+	for(int i=0; i<lAlive; ++i)
+	{
+		fDist[i] = DistToChar(pAlive[i]->GetCharacterBody());
+		bSee[i] = CanDetectPlayerNow(pAlive[i]);
+		if(pAlive[i] == pCurrent) lCurrent = i;
+		if(fDist[i] < fDist[lNearest]) lNearest = i;
+		if(bSee[i])
+		{
+			++lSeen;
+			if(lNearestSeen < 0 || fDist[i] < fDist[lNearestSeen]) lNearestSeen = i;
+		}
+	}
 
 	////////////////////////////////
-	// Both players in view: go for whoever — random pick on a fresh
-	// detection, sticky afterwards — UNLESS one is obviously closer (under
-	// ~60% of the other's distance), then that one wins.
-	if(bSee1 && bSee2)
+	// Several players in view: the nearest wins when it is obviously closer
+	// (every other one at least 1/0.6 as far); otherwise a random pick among
+	// the comparable ones on a fresh detection, and sticky afterwards. With two
+	// players this is the original rule.
+	if(lSeen > 1)
 	{
-		if(fDist1 < fDist2 * 0.6f)		mpTargetPlayer = pP1;
-		else if(fDist2 < fDist1 * 0.6f)	mpTargetPlayer = pP2;
-		else if(mbPlayerDetected==false)
-			mpTargetPlayer = cMath::RandRectl(0,1)==0 ? pP1 : pP2;
+		const float fNear = fDist[lNearestSeen];
+		bool bClear = true;
+		for(int i=0; i<lAlive; ++i)
+			if(bSee[i] && i != lNearestSeen && fNear >= fDist[i] * 0.6f) bClear = false;
+		if(bClear) mpTargetPlayer = pAlive[lNearestSeen];
+		else if(mbPlayerDetected==false || lCurrent < 0 || bSee[lCurrent]==false)
+		{
+			int vComparable[4]; int lComparable = 0;
+			for(int i=0; i<lAlive; ++i)
+				if(bSee[i] && fNear >= fDist[i] * 0.6f) vComparable[lComparable++] = i;
+			mpTargetPlayer = pAlive[vComparable[cMath::RandRectl(0, lComparable-1)]];
+		}
 		//else: keep the current target.
 	}
 	////////////////////////////////
 	// Exactly one in view: that one.
-	else if(bSee1) mpTargetPlayer = pP1;
-	else if(bSee2) mpTargetPlayer = pP2;
+	else if(lSeen == 1) mpTargetPlayer = pAlive[lNearestSeen];
 	////////////////////////////////
 	// No one in view: while calm, focus on whoever is nearest (so range
-	// activation and first detection work for either player). While alerted
+	// activation and first detection work for any player). While alerted
 	// or hunting, stay on the current target's trail.
 	else
 	{
 		if(	mCurrentState == eLuxEnemyState_Idle || mCurrentState == eLuxEnemyState_Wait ||
 			mCurrentState == eLuxEnemyState_Patrol || mCurrentState == eLuxEnemyState_GoHome)
 		{
-			mpTargetPlayer = fDist2 < fDist1 ? pP2 : pP1;
+			mpTargetPlayer = pAlive[lNearest];
 		}
 	}
 
@@ -2609,8 +2661,8 @@ void iLuxEnemy::UpdateTargetPlayer(float afTimeStep)
 
 void iLuxEnemy::RemoveTerrorFromAllPlayers()
 {
-	gpBase->mpPlayer->RemoveTerrorEnemy(this);
-	if(gpBase->mpPlayer2) gpBase->mpPlayer2->RemoveTerrorEnemy(this);
+	cLuxPlayer *pAll[4]; const int lCount = CoopPlayers(pAll, 4);
+	for(int i=0; i<lCount; ++i) pAll[i]->RemoveTerrorEnemy(this);
 }
 
 //-----------------------------------------------------------------------
@@ -2621,9 +2673,9 @@ bool iLuxEnemy::TriggersDisabled()
 
 	if(gpBase->mpPlayer->GetHelperFlashback()->IsActive()) return true;
 
-	// Coop: P2's flashbacks pause enemies too.
-	cLuxPlayer *pP2 = gpBase->mpPlayer2;
-	if(pP2 && pP2->GetHelperFlashback()->IsActive()) return true;
+	// Coop: any player's flashback pauses enemies too.
+	cLuxPlayer *pAll[4]; const int lCount = CoopPlayers(pAll, 4);
+	for(int i=0; i<lCount; ++i) if(pAll[i]->GetHelperFlashback()->IsActive()) return true;
 
 	return false;
 }
@@ -2999,9 +3051,9 @@ bool iLuxEnemy::IsSeenByPlayer()
 {
 	///////////////////////////////
 	// Coop: seen means seen by ANY player.
-	cLuxPlayer *pViewers[2] = { gpBase->mpPlayer, gpBase->mpPlayer2 };
+	cLuxPlayer *pViewers[4]; const int lViewers = CoopPlayers(pViewers, 4);
 
-	for(int i=0; i<2; ++i)
+	for(int i=0; i<lViewers; ++i)
 	{
 		cLuxPlayer *pViewer = pViewers[i];
 		if(pViewer==NULL || pViewer->GetCamera()==NULL || pViewer->IsDead()) continue;
@@ -3031,8 +3083,8 @@ bool iLuxEnemy::IsInPlayerFovAtFeetPos(const cVector3f& avFeetPos)
 	bv.SetPosition(avFeetPos + cVector3f(0, mpCharBody->GetSize().y/2, 0) );
 
 	// Coop: counts if ANY player would have the position in view.
-	cLuxPlayer *pViewers[2] = { gpBase->mpPlayer, gpBase->mpPlayer2 };
-	for(int i=0; i<2; ++i)
+	cLuxPlayer *pViewers[4]; const int lViewers = CoopPlayers(pViewers, 4);
+	for(int i=0; i<lViewers; ++i)
 	{
 		if(pViewers[i]==NULL || pViewers[i]->GetCamera()==NULL) continue;
 
@@ -3050,8 +3102,8 @@ bool iLuxEnemy::IsVisibleToPlayerAtFeetPos(const cVector3f& avFeetPos)
 	vCharPos.y += mpCharBody->GetSize().y/2;
 
 	// Coop: visible means visible to ANY player.
-	cLuxPlayer *pViewers[2] = { gpBase->mpPlayer, gpBase->mpPlayer2 };
-	for(int i=0; i<2; ++i)
+	cLuxPlayer *pViewers[4]; const int lViewers = CoopPlayers(pViewers, 4);
+	for(int i=0; i<lViewers; ++i)
 	{
 		if(pViewers[i]==NULL || pViewers[i]->GetCamera()==NULL) continue;
 

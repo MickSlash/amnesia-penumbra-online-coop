@@ -18,6 +18,7 @@
  */
 
 #include "physics/PhysicsWorld.h"
+#include <algorithm>
 
 #include "physics/CollideShape.h"
 #include "physics/PhysicsBody.h"
@@ -437,7 +438,8 @@ namespace hpl {
 							int alMinPushStrength,
 							tFlag alCollideFlags,
 							bool abDebug,
-							iPhysicsBody *apSkipBody2)
+							iPhysicsBody *apSkipBody2,
+							const std::vector<iPhysicsBody*>* apSkipBodies)
 	{
 		cCollideData collideData;
 
@@ -471,6 +473,8 @@ namespace hpl {
 			//body, so using them for a pairwise exception has side effects
 			//elsewhere (props stop bouncing off a player, for one).
 			if(apSkipBody2 && pBody == apSkipBody2) continue;
+			//Mod (co-op fino a 4): altri corpi da attraversare, gli altri giocatori.
+			if(apSkipBodies && std::find(apSkipBodies->begin(), apSkipBodies->end(), pBody) != apSkipBodies->end()) continue;
 			if(abSkipStatic && pBody->GetMass()==0 && pBody->IsCharacter()==false) continue;
 			if(abIsCharacter && pBody->GetCollideCharacter()==false) continue;
 			if(abIsCharacter==false && pBody->GetCollide()==false) continue;

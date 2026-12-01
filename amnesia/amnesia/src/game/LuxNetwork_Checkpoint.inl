@@ -317,8 +317,8 @@ void cLuxNetwork::UpdateCheckpoint(float timeStep) {
         auto& job = *mCheckpointCapture;
         // The current map snapshot is owned and frozen. Historical maps are
         // borrowed; never advance an iterator after reset, map change or rejoin.
-        bool current = mSession.GetRole() == online::Role::Host && mSession.Connected() &&
-            job.context == mCheckpointContext && job.generation == mSession.Generation() && job.work->checkpoint.epoch == mEpoch;
+        bool current = mSession->GetRole() == online::Role::Host && mSession->Connected() &&
+            job.context == mCheckpointContext && job.generation == mSession->Generation() && job.work->checkpoint.epoch == mEpoch;
         static bool captureCancelTestTriggered = false;
         if(mSmokeSeconds && !captureCancelTestTriggered && TestFlag("AMNESIA_NET_TEST_CANCEL_CAPTURE") && job.slices == 1) {
             captureCancelTestTriggered = true;
@@ -381,8 +381,8 @@ void cLuxNetwork::UpdateCheckpoint(float timeStep) {
         auto& job = *mCheckpointCapture;
         bool valid = false;
         try { valid = job.future.get(); } catch(const std::exception&) {}
-        const bool current = mSession.GetRole() == online::Role::Host && mSession.Connected() &&
-            job.context == mCheckpointContext && job.generation == mSession.Generation() && job.work->checkpoint.epoch == mEpoch;
+        const bool current = mSession->GetRole() == online::Role::Host && mSession->Connected() &&
+            job.context == mCheckpointContext && job.generation == mSession->Generation() && job.work->checkpoint.epoch == mEpoch;
         if(valid && current) {
             mSendingCheckpoint = std::move(job.work->checkpoint);
             mCheckpointOffset = 0; mCheckpointHash = job.work->hash;
@@ -401,8 +401,8 @@ void cLuxNetwork::UpdateCheckpoint(float timeStep) {
             mCheckpointStaleTestTriggered = true; ++mCheckpointContext;
             NetLog("[NET/TEST] Invalidated in-flight checkpoint context for stale worker regression");
         }
-        const bool current = IsClientReplica() && mSession.Connected() && job.context == mCheckpointContext &&
-            job.generation == mSession.Generation() && job.work->checkpoint.epoch == mEpoch;
+        const bool current = IsClientReplica() && mSession->Connected() && job.context == mCheckpointContext &&
+            job.generation == mSession->Generation() && job.work->checkpoint.epoch == mEpoch;
         bool finished = false, valid = false;
         try {
             if(job.stage != 1 && job.future.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
@@ -434,7 +434,7 @@ void cLuxNetwork::UpdateCheckpoint(float timeStep) {
                 if(valid) {
                     mRecoveryCheckpoint = std::move(job.work->checkpoint);
                     // Never acknowledge unvalidated or obsolete checkpoint work.
-                    mSession.AcknowledgeCheckpoint(mRecoveryCheckpoint.id);
+                    mSession->AcknowledgeCheckpoint(mRecoveryCheckpoint.id);
                     NetLog("[NET/RECOVERY] Complete campaign checkpoint received bytes=" + std::to_string(mRecoveryCheckpoint.bytes.size()));
                 }
             }
@@ -457,12 +457,12 @@ void cLuxNetwork::UpdateCheckpoint(float timeStep) {
     }
     if(IsClientReplica()) {
         online::Checkpoint received;
-        if(!mCheckpointValidation && mSession.ReadCheckpoint(received)) {
+        if(!mCheckpointValidation && mSession->ReadCheckpoint(received)) {
             const auto mainStart = std::chrono::steady_clock::now();
             auto job = std::make_shared<cLuxCheckpointValidation>();
             job->work = std::make_shared<CheckpointWork>();
             job->work->checkpoint = std::move(received);
-            job->generation = mSession.Generation(); job->context = mCheckpointContext;
+            job->generation = mSession->Generation(); job->context = mCheckpointContext;
             const auto work = job->work;
             try {
                 job->future = std::async(std::launch::async,[work]() { return ParseCheckpointWork(work); });
@@ -472,7 +472,8 @@ void cLuxNetwork::UpdateCheckpoint(float timeStep) {
         }
         return;
     }
-    if(mSession.GetRole() != online::Role::Host || !mSession.IsMapReady(mEpoch) || !mBaselineSent || WaitingForMap() || !HasNetworkPlayers()) return;
+    // Il checkpoint serve alla migrazione dell'host, solo a due giocatori.
+    if(mSession->GetRole() != online::Role::Host || HostingMany() || !mSession->IsMapReady(mEpoch) || !mBaselineSent || WaitingForMap() || !HasNetworkPlayers()) return;
     mCheckpointTimer += timeStep;
     // The full save grows to several MB of XML during the campaign. A minute
     // between captures keeps most of the uplink for gameplay; map changes still
@@ -483,7 +484,7 @@ void cLuxNetwork::UpdateCheckpoint(float timeStep) {
         const auto start = std::chrono::steady_clock::now();
         auto job = std::make_shared<cLuxCheckpointCapture>();
         job->work = std::make_shared<cLuxCheckpointCapture::Work>();
-        job->generation = mSession.Generation(); job->context = mCheckpointContext;
+        job->generation = mSession->Generation(); job->context = mCheckpointContext;
         job->snapshot = gpBase->mpSaveHandler->CreateSaveGameData();
         job->history = gpBase->mpMapHandler->GetSavedMapCollection();
         job->historyRevision = gpBase->mpMapHandler->GetSavedMapRevision();
@@ -500,7 +501,7 @@ void cLuxNetwork::UpdateCheckpoint(float timeStep) {
     // Slow links keep movement/audio queues independent of the checkpoint.
     // While path queues inflate the RTT, drop to 4 KiB/s so snapshots are not
     // delayed further, without letting a congested link starve the checkpoint.
-    const bool linkClear = mSession.BulkLinkClear();
+    const bool linkClear = mSession->BulkLinkClear();
     // Equality means the link state just flipped; log entering the slow state
     // only, rate-limited, so a flapping link cannot flood hpl.log.
     if(!mSendingCheckpoint.bytes.empty() && linkClear == mCheckpointSlowed) {
@@ -508,8 +509,8 @@ void cLuxNetwork::UpdateCheckpoint(float timeStep) {
         const auto now = std::chrono::steady_clock::now();
         if(mCheckpointSlowed && now - mCheckpointSlowLogAt >= std::chrono::seconds(5)) {
             mCheckpointSlowLogAt = now;
-            NetLog("[NET/STATS] Checkpoint stream slowed rtt_ms=" + std::to_string(mSession.Ping()) +
-                " baseline_ms=" + std::to_string(mSession.RttBaseline()));
+            NetLog("[NET/STATS] Checkpoint stream slowed rtt_ms=" + std::to_string(mSession->Ping()) +
+                " baseline_ms=" + std::to_string(mSession->RttBaseline()));
         }
     }
     mCheckpointPacer += timeStep;
@@ -520,7 +521,7 @@ void cLuxNetwork::UpdateCheckpoint(float timeStep) {
         chunk.total = uint32_t(mSendingCheckpoint.bytes.size()); chunk.offset = mCheckpointOffset; chunk.hash = mCheckpointHash;
         const size_t end = std::min(size_t(chunk.total),size_t(mCheckpointOffset)+1024);
         chunk.bytes.assign(mSendingCheckpoint.bytes.begin()+mCheckpointOffset,mSendingCheckpoint.bytes.begin()+end);
-        if(!mSession.SendCheckpoint(chunk)) break;
+        if(!mSession->SendCheckpoint(chunk)) break;
         mCheckpointOffset = uint32_t(end);
         if(end == chunk.total) mSendingCheckpoint.bytes.clear();
     }
@@ -544,8 +545,8 @@ bool cLuxNetwork::PromoteFromCheckpoint() {
         save->msMapFolder.find("..") != tString::npos || save->msMapFolder.find(':') != tString::npos || save->msMapFolder.compare(0,5,"maps/")) {
         if(save->mpSavedMaps) hplDelete(save->mpSavedMaps); hplDelete(save); return false;
     }
-    const uint16_t port = mSession.ListenPort();
-    if(!mSession.StartHost(port,true)) { hplDelete(save->mpSavedMaps); hplDelete(save); return false; }
+    const uint16_t port = mSession->ListenPort();
+    if(!mSession->StartHost(port,true)) { hplDelete(save->mpSavedMaps); hplDelete(save); return false; }
     mWasClient = mHadClientConnection = false; mEpoch = 0;
     gpBase->mpEngine->GetUpdater()->SetContainer("Default"); gpBase->mpInputHandler->ChangeState(eLuxInputState_Game);
     gpBase->mpSaveHandler->LoadSaveGameData(save); save->mpSavedMaps = NULL; hplDelete(save);
@@ -566,7 +567,7 @@ void cLuxNetwork::UpdateRecoveryTest() {
     if(!mRecoveryTest || !mSmokeSeconds) return;
     auto* map = gpBase->mpMapHandler->GetCurrentMap(); if(!map) return;
     const auto now = std::chrono::steady_clock::now();
-    if(mSession.GetRole() == online::Role::Host && mSession.Connected() && mBaselineSent && gpBase->mpPlayer2 && !mRecoveryTestFixtures && !mMigrationHost) {
+    if(mSession->GetRole() == online::Role::Host && mSession->Connected() && mBaselineSent && gpBase->mpPlayer2 && !mRecoveryTestFixtures && !mMigrationHost) {
         if(!TestMissingParticleSave()) { NetLog("[NET/TEST] FAIL: absent particle retained invalid serialized fields"); return; }
         NetLog("[NET/TEST] Missing particle save clears stale/non-finite fields before checkpoint serialization");
         mRecoveryTestFixtures = true;
@@ -590,16 +591,16 @@ void cLuxNetwork::UpdateRecoveryTest() {
         mLastCheckpointEpoch = 0;
         NetLog("[NET/TEST] Recovery fixture created with journal, campaign variable and distinct player states");
     }
-    if(mRecoveryTestFixtures && !mRecoveryTestInterrupted && mSession.CheckpointAcknowledged()) {
+    if(mRecoveryTestFixtures && !mRecoveryTestInterrupted && mSession->CheckpointAcknowledged()) {
         mRecoveryTestInterrupted = true; mRecoveryTestAt = now;
-        mSession.SuspendTransportForTest();
+        mSession->SuspendTransportForTest();
         NetLog("[NET/TEST] Host transport interrupted after complete checkpoint acknowledgement");
     }
     if(mRecoveryTest == 1 && mRecoveryTestFixtures && mRecoveryTestInterrupted && !mRecoveryTestResumed && now - mRecoveryTestAt >= std::chrono::seconds(2)) {
-        mRecoveryTestResumed = mSession.StartHost(mConnectPort,true);
+        mRecoveryTestResumed = mSession->StartHost(mConnectPort,true);
         NetLog("[NET/TEST] Original host listening again after two-second outage");
     }
-    if(mAppliedJournal || (mRecoveryTestFixtures && mBaselineSent && mSession.Connected())) {
+    if(mAppliedJournal || (mRecoveryTestFixtures && mBaselineSent && mSession->Connected())) {
         const auto journal = gpBase->mpJournal->CaptureNetworkJournal(mEpoch);
         unsigned note = 0, diary = 0, active = 0, complete = 0;
         for(const auto& e : journal.entries) {

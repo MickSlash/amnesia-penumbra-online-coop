@@ -18,9 +18,9 @@ using Microsoft.Win32;
 [assembly: AssemblyProduct("Amnesia Online Co-op")]
 [assembly: AssemblyCompany("MickSlash")]
 [assembly: AssemblyCopyright("GPL-3.0-or-later, https://github.com/MickSlash/amnesia-penumbra-online-coop")]
-[assembly: AssemblyVersion("0.6.3.0")]
-[assembly: AssemblyFileVersion("0.6.3.0")]
-[assembly: AssemblyInformationalVersion("0.6.3")]
+[assembly: AssemblyVersion("0.7.0.0")]
+[assembly: AssemblyFileVersion("0.7.0.0")]
+[assembly: AssemblyInformationalVersion("0.7.0")]
 
 // Artwork ships as plain files in assets/ beside the launcher (see
 // tools/BuildLauncher.ps1). Embedding the compressed PNGs made the executable
@@ -205,7 +205,20 @@ public sealed class CoopLauncher : Form {
             File.WriteAllText(file,text.Replace(screen.Value,"<Screen Width=\"0\" Height=\"0\"" + screen.Groups["rest"].Value + ">"),new UTF8Encoding(false));
         } catch(IOException) {} catch(UnauthorizedAccessException) {}
     }
-    public Process Launch(string path, bool full, bool steam) {
+    // Invito di Steam accettato a gioco chiuso: con le Opzioni di avvio di Steam
+    // "...\AmnesiaCoop.exe" %command%, Steam avvia il launcher con
+    // "+connect_lobby <id>"; si avvia subito il gioco, che entra nella lobby.
+    public bool AutoJoin(string lobby) {
+        Process game;
+        try { game = Launch(folder.Text, fullscreen.Checked, true, lobby); }
+        catch(Exception error) { MessageBox.Show(error.Message, Lang.T("Launch failed","Avvio non riuscito"), MessageBoxButtons.OK, MessageBoxIcon.Error); return false; }
+        using(game) using(var splash = new LauncherSplash(Lang.T("Joining your friend...","Ingresso nella partita dell'amico..."))) {
+            splash.Show();
+            LauncherSplash.Wait(30000, delegate { game.Refresh(); return game.HasExited || game.MainWindowHandle != IntPtr.Zero; });
+        }
+        return true;
+    }
+    public Process Launch(string path, bool full, bool steam, string connectLobby = null) {
         if(!Valid(path)) throw new IOException(Lang.T("This folder does not contain the Amnesia game data. Select the folder of the original game.","Questa cartella non contiene i dati di Amnesia. Scegli la cartella del gioco originale."));
         path = Path.GetFullPath(path);
         if(steam) {
@@ -228,7 +241,7 @@ public sealed class CoopLauncher : Form {
         if(saveFolder.StartsWith("OnlineCoopMenuQA_")) source = Regex.Replace(source,"GameName\\s*=\\s*\"[^\"]*\"", "GameName = \"Amnesia Menu QA [" + saveFolder + "]\"");
         source = Regex.Replace(source,"(DefaultMainSettings(?:SDL2)?)\\s*=\\s*\"[^\"]*\"",delegate(Match match) { return match.Groups[1].Value + " = \"" + System.Security.SecurityElement.Escape(settings) + "\""; });
         File.WriteAllText(init,source,new UTF8Encoding(false));
-        var start = new ProcessStartInfo(executable,"\"" + init + "\"") { WorkingDirectory = path, UseShellExecute = false };
+        var start = new ProcessStartInfo(executable,"\"" + init + "\"" + (connectLobby != null ? " +connect_lobby " + connectLobby : "")) { WorkingDirectory = path, UseShellExecute = false };
         var keys = new System.Collections.Generic.List<string>();
         foreach(string key in start.EnvironmentVariables.Keys) if(key.StartsWith("AMNESIA_NET_",StringComparison.OrdinalIgnoreCase)) keys.Add(key);
         foreach(string key in keys) start.EnvironmentVariables.Remove(key);
@@ -245,6 +258,13 @@ public sealed class CoopLauncher : Form {
     [STAThread] public static void Main(string[] args) {
         Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
         string testProfile = args.Length == 2 && args[0] == "--test-profile" ? args[1] : null;
+        // Steam: "+connect_lobby <id>" fra gli argomenti (con %command% c'è anche il
+        // percorso dell'eseguibile originale, che si ignora).
+        string connectLobby = null;
+        for(int i = 0; i + 1 < args.Length; ++i) {
+            ulong id;
+            if(args[i] == "+connect_lobby" && ulong.TryParse(args[i + 1], out id) && id != 0) connectLobby = id.ToString();
+        }
         Lang.Load(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AmnesiaOnlineCoop"));
         CoopLauncher launcher;
         using(var splash = new LauncherSplash(Lang.T("Loading...","Caricamento..."))) {
@@ -255,6 +275,7 @@ public sealed class CoopLauncher : Form {
             // Keep the art visible briefly even on fast PCs; QA runs skip the pause.
             if(testProfile == null) LauncherSplash.Wait(1200 - (int)Math.Min(1200, watch.ElapsedMilliseconds), null);
         }
+        if(connectLobby != null && launcher.AutoJoin(connectLobby)) return;
         Application.Run(launcher);
     }
 }

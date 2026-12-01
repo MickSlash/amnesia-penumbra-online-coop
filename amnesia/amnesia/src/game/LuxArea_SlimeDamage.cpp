@@ -122,10 +122,11 @@ void cLuxArea_SlimeDamage::OnUpdate(float afTimeStep)
 	// hit. CollidesWithPlayer() only ever tested P1 (LuxEntity.cpp), so P2
 	// waded through slime untouched -- and when P2 was the ONLY one in it the
 	// area did nothing at all: no damage, no sound, no shake, no callback.
-	cLuxPlayer *vPlayers[2] = { gpBase->mpPlayer, gpBase->mpPlayer2 };
+	// Online up to 4 players.
+	cLuxPlayer *vPlayers[4]; const int lPlayers = CoopPlayers(vPlayers, 4);
 
 	bool bAnyHit = false;
-	for(int i=0; i<2; ++i)
+	for(int i=0; i<lPlayers; ++i)
 	{
 		if(vPlayers[i] == NULL) continue;
 		if(CollidesWithPlayer(vPlayers[i]) == false) continue;

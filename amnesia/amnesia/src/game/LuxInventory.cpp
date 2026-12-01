@@ -1403,8 +1403,9 @@ void cLuxInventory::RemoveItem(cLuxInventory_Item *apItem)
 	// returning to normal -- is unaffected. gpBase->mpPlayer may be swapped to
 	// the acting player during scripts, so also check the swapped-out one.
 	if(cLuxPlayerStateVars::mpInventoryItem == apItem) cLuxPlayerStateVars::SetupUseItem(NULL);
-	cLuxPlayer *vHolders[3] = { gpBase->mpPlayer, cLuxPlayer::CoopGetSwappedOutPlayer(), gpBase->mpPlayer2 };
-	for(int i=0; i<3; ++i)
+	// Online up to 4 players (CoopPlayers includes the swapped-out one).
+	cLuxPlayer *vHolders[4]; const int lHolders = CoopPlayers(vHolders, 4);
+	for(int i=0; i<lHolders; ++i)
 	{
 		cLuxPlayer *pPlayer = vHolders[i];
 		if(pPlayer == NULL || pPlayer->GetCurrentState() != eLuxPlayerState_UseItem) continue;

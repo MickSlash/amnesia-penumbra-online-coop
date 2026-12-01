@@ -1077,7 +1077,8 @@ void cLuxMap::AddTimer(const tString& asName, float afTime, const tString& asFun
 	//Coop: remember who is acting right now, so the payload lands on them when
 	//the timer fires. gpBase->mpPlayer is already the triggering player here --
 	//interact, use-item, look-at and trigger volumes all point it at them.
-	pTimer->mlCoopActingPlayer = gpBase->mpPlayer ? gpBase->mpPlayer->GetPlayerIndex() : 0;
+	// Player ID - 1 (0 = P1): online up to 4 players.
+	pTimer->mlCoopActingPlayer = gpBase->mpPlayer ? CoopPlayerId(gpBase->mpPlayer) - 1 : 0;
 
 	mlstTimers.push_back(pTimer);
 }
@@ -1378,7 +1379,7 @@ void cLuxMap::UpdateTimers(float afTimeStep)
 			//the payload -- sanity, messages, fades, forced look-ats -- lands on
 			//them and not on whoever happens to be P1. Falls back to P1 when P2 is
 			//gone (coop switched off, or the timer outlived a save/load).
-			cLuxPlayer *pActing = (pTimer->mlCoopActingPlayer == 1) ? gpBase->mpPlayer2 : NULL;
+			cLuxPlayer *pActing = pTimer->mlCoopActingPlayer > 0 ? CoopPlayerById(pTimer->mlCoopActingPlayer + 1) : NULL;
 			cLuxPlayer *pPrevActing = cLuxPlayer::CoopBeginActAs(pActing);
 
 			RunScript(pTimer->msFunction+"(\""+pTimer->msName+"\")");

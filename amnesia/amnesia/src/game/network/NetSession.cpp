@@ -79,7 +79,7 @@ bool ValidInventoryItem(const InventoryItem& item) {
         (item.image.empty() || (item.image[0] != '/' && item.image[0] != '\\'));
 }
 bool ValidPresentation(const Presentation& event) {
-    if(!event.epoch || uint8_t(event.kind) < 1 || uint8_t(event.kind) > 22 || event.target > 2) return false;
+    if(!event.epoch || uint8_t(event.kind) < 1 || uint8_t(event.kind) > 22 || event.target > MaxPlayers) return false;
     for(unsigned i = 0; i < 4; ++i)
         if(event.text[i].size() > ((i == 0 && event.kind == PresentationKind::Message) ||
             (i == 1 && event.kind == PresentationKind::Hint) ? 4096u : 256u) || event.text[i].find('\0') != std::string::npos) return false;
@@ -293,10 +293,24 @@ bool DecodeEntity(const uint8_t* p, size_t n, EntityState& entity) {
     if(!ValidEntity(e)) return false;
     entity = std::move(e); return true;
 }
+// Da 2 a MaxPlayers giocatori con ID distinti; il primo è sempre l'host.
+bool ValidPlayers(const Snapshot& s) {
+    if(s.playerCount < 2 || s.playerCount > MaxPlayers || s.players[0].id != HostPlayerId) return false;
+    for(size_t i = 0; i < s.playerCount; ++i) {
+        if(!ValidPlayer(s.players[i]) || s.players[i].id < HostPlayerId || s.players[i].id > MaxPlayers) return false;
+        for(size_t j = 0; j < i; ++j) if(s.players[j].id == s.players[i].id) return false;
+    }
+    return true;
+}
+constexpr size_t SnapshotPlayerBytes = 72;
+size_t SnapshotBytes(size_t players) { return 18 + players * SnapshotPlayerBytes; }
 std::vector<uint8_t> EncodeSnapshot(const Snapshot& s) {
-    if (!s.epoch || !ValidPlayer(s.players[0]) || !ValidPlayer(s.players[1])) return {};
+    if (!s.epoch || !ValidPlayers(s)) return {};
     auto out = Header(Message::Snapshot); U32(out, s.epoch); U32(out, s.sequence); U32(out, s.acknowledgedInput);
-    for (const auto& p : s.players) {
+    out.push_back(s.playerCount);
+    for (size_t i = 0; i < s.playerCount; ++i) {
+        const auto& p = s.players[i];
+        out.push_back(p.id);
         U32(out, uint32_t(p.x)); U32(out, uint32_t(p.y)); U32(out, uint32_t(p.z));
         U16(out, uint16_t(p.yaw)); U16(out, uint16_t(p.pitch));
         U16(out, p.health); U16(out, p.sanity); U16(out, p.oil);
@@ -312,11 +326,13 @@ std::vector<uint8_t> EncodeSnapshot(const Snapshot& s) {
     return out;
 }
 bool DecodeSnapshot(const uint8_t* p, size_t n, Snapshot& s) {
-    if (!ValidHeader(p, n) || n != 159 || p[4] != uint8_t(Message::Snapshot)) return false;
+    if (!ValidHeader(p, n) || n < 18 || p[4] != uint8_t(Message::Snapshot)) return false;
     Snapshot value; value.epoch = R32(p + 5); value.sequence = R32(p + 9); value.acknowledgedInput = R32(p + 13);
-    if (!value.epoch) return false;
-    for (unsigned i = 0; i < 2; ++i) {
-        const uint8_t* b = p + 17 + i * 71; auto& player = value.players[i];
+    value.playerCount = p[17];
+    if (!value.epoch || value.playerCount < 2 || value.playerCount > MaxPlayers || n != SnapshotBytes(value.playerCount)) return false;
+    for (unsigned i = 0; i < value.playerCount; ++i) {
+        auto& player = value.players[i]; player.id = p[18 + i * SnapshotPlayerBytes];
+        const uint8_t* b = p + 19 + i * SnapshotPlayerBytes;
         player.x = Signed32(b); player.y = Signed32(b + 4); player.z = Signed32(b + 8);
         player.yaw = Signed16(b + 12); player.pitch = Signed16(b + 14);
         player.health = R16(b + 16); player.sanity = R16(b + 18); player.oil = R16(b + 20);
@@ -329,8 +345,8 @@ bool DecodeSnapshot(const uint8_t* p, size_t n, Snapshot& s) {
         player.verticalSpeed=Signed16(b+53); player.verticalAcceleration=Signed16(b+55); player.jumpSpeed=R16(b+57); player.grounded=b[59];
         player.runForward=R16(b+60); player.runBackward=R16(b+62); player.runSide=R16(b+64); player.moveFlags=b[66];
         player.leanMove=Signed16(b+67); player.leanRoll=Signed16(b+69);
-        if (!ValidPlayer(player)) return false;
     }
+    if (!ValidPlayers(value)) return false;
     s = value; return true;
 }
 std::vector<uint8_t> EncodeLife(const Snapshot& s) {
@@ -339,10 +355,40 @@ std::vector<uint8_t> EncodeLife(const Snapshot& s) {
     return bytes;
 }
 bool DecodeLife(const uint8_t* p, size_t n, Snapshot& s) {
-    if(!ValidHeader(p, n) || n != 159 || p[4] != uint8_t(Message::Life)) return false;
+    if(!ValidHeader(p, n) || n < 18 || p[4] != uint8_t(Message::Life)) return false;
     auto bytes = std::vector<uint8_t>(p, p + n);
     bytes[4] = uint8_t(Message::Snapshot);
     return DecodeSnapshot(bytes.data(), bytes.size(), s);
+}
+bool ValidName(const std::string& name) {
+    if(name.empty() || name.size() > MaxNameBytes || name.front() == ' ' || name.back() == ' ') return false;
+    for(unsigned char c : name) if(c < 32 || c > 126) return false;
+    return true;
+}
+std::vector<uint8_t> EncodeLobby(const LobbyState& lobby) {
+    if(lobby.phase > 2 || lobby.capacity < 2 || lobby.capacity > MaxPlayers || lobby.players.size() > MaxPlayers) return {};
+    auto out = Header(Message::Lobby); out.push_back(lobby.phase); out.push_back(lobby.capacity); out.push_back(uint8_t(lobby.players.size()));
+    for(const auto& p : lobby.players) {
+        if(p.id < HostPlayerId || p.id > MaxPlayers || (!p.name.empty() && !ValidName(p.name))) return {};
+        out.push_back(p.id); out.push_back(uint8_t((p.ready ? 1 : 0) | (p.connected ? 2 : 0))); U16(out, p.ping); String(out, p.name);
+    }
+    return out;
+}
+bool DecodeLobby(const uint8_t* p, size_t n, LobbyState& lobby) {
+    if(!ValidHeader(p, n) || n < 8 || n > 512 || p[4] != uint8_t(Message::Lobby) || p[5] > 2 || p[6] < 2 || p[6] > MaxPlayers || p[7] > MaxPlayers) return false;
+    LobbyState value; value.phase = p[5]; value.capacity = p[6];
+    size_t cursor = 8;
+    for(unsigned i = 0; i < p[7]; ++i) {
+        if(n - cursor < 4) return false;
+        LobbyPlayer player; player.id = p[cursor]; const uint8_t flags = p[cursor + 1]; player.ping = R16(p + cursor + 2); cursor += 4;
+        if(player.id < HostPlayerId || player.id > MaxPlayers || (flags & ~3)) return false;
+        player.ready = (flags & 1) != 0; player.connected = (flags & 2) != 0;
+        if(!ReadString(p, n, cursor, player.name, MaxNameBytes) || (!player.name.empty() && !ValidName(player.name))) return false;
+        for(const auto& other : value.players) if(other.id == player.id) return false;
+        value.players.push_back(std::move(player));
+    }
+    if(cursor != n) return false;
+    lobby = std::move(value); return true;
 }
 std::vector<uint8_t> EncodeMap(const MapState& map) {
     if (!map.epoch || !map.fingerprint || !ValidMap(map.file)) return {};
@@ -418,12 +464,18 @@ bool Session::StartHost(uint16_t port, bool resume) {
     if (!host_) { log_("[NET/CONNECTION] Cannot bind host socket"); Stop(); return false; }
     host_->maximumPacketSize = 65536; host_->maximumWaitingData = TransportWaitingDataBytes;
     host_->mtu = transportDatagramBytes_;
-    role_ = Role::Host;
+    role_ = Role::Host; ownsHost_ = true;
     log_("[NET/CONNECTION] Listening on 0.0.0.0:" + std::to_string(port)); return true;
+}
+bool Session::AttachHost(_ENetHost* host, uint16_t port, bool resume) {
+    Stop(); fatal_ = false; if(!resume) { expectedIdentity_ = 0; checkpointAck_ = 0; transportDatagramBytes_ = TransportDatagramBytes; }
+    if(!host || !port) return false;
+    host_ = host; ownsHost_ = false; listenPort_ = port; role_ = Role::Host;
+    return true;
 }
 bool Session::StartClient(const std::string& name, uint16_t port, bool resume) {
     Stop(); fatal_ = false; if(!resume) { expectedIdentity_ = 0; checkpointAck_ = 0; transportDatagramBytes_ = TransportDatagramBytes; } if (name.empty() || !port || !Initialize()) return false;
-    host_ = enet_host_create(nullptr, 1, 4, 0, 0);
+    host_ = enet_host_create(nullptr, 1, 4, 0, 0); ownsHost_ = true;
     if (!host_) { Stop(); return false; }
     host_->maximumPacketSize = 65536; host_->maximumWaitingData = TransportWaitingDataBytes;
     host_->mtu = transportDatagramBytes_;
@@ -436,14 +488,15 @@ bool Session::StartClient(const std::string& name, uint16_t port, bool resume) {
 }
 void Session::Stop() {
     if (peer_) { enet_peer_disconnect_now(peer_, closing_ ? VoluntaryDisconnectReason : 0); }
-    if (host_) enet_host_destroy(host_);
+    if (host_ && ownsHost_) enet_host_destroy(host_);
     if (initialized_) enet_deinitialize();
+    ownsHost_ = true;
     host_ = nullptr; peer_ = nullptr; initialized_ = ready_ = hasInput_ = false; inputQueue_.Clear(); sentInputs_.clear(); role_ = Role::Offline;
     lastPoll_ = lastPacket_ = lastDiagnostic_ = 0;
     hasSnapshot_ = hasMap_ = false; readyEpoch_ = snapshotBackups_ = 0; map_ = MapState();
     entities_.clear(); entityMotion_.clear(); entitySequences_.clear(); actions_.clear(); hasAction_ = false; worldReadyEpoch_ = 0; hasInventory_ = false; hasJournal_ = false; checkpointReceiver_.Reset();
     presentation_.clear(); loadScreen_.clear(); media_.clear(); life_.clear(); hasLife_ = false;
-    closing_ = partnerLeftVoluntarily_ = false;
+    closing_ = partnerLeftVoluntarily_ = false; remoteName_.clear(); hasLobby_ = false;
     loading_ = false; loadingStarted_ = worldAppliedEpoch_ = mapReadyAt_ = oldestBulkQueue_ = oldestBulkAt_ = lastSocketError_ = 0;
 }
 void Session::SetLoading(bool loading) {
@@ -471,6 +524,16 @@ void Session::BeginMapLoad() {
         enet_host_flush(host_);
         log_("[NET/MAP] Loading barrier entered; transport grace enabled");
     }
+}
+uint32_t Session::DisconnectedMs() const {
+    if(peer_ || !disconnectedAt_) return 0;
+    return enet_time_get() - disconnectedAt_;
+}
+void Session::Kick() {
+    if(role_ != Role::Host || !peer_) return;
+    log_("[NET/LOBBY] Guest removed by the host");
+    enet_peer_disconnect_now(peer_, KickedDisconnectReason);
+    ClearPeerState(); ForgetIdentity(); partnerLeftVoluntarily_ = true;
 }
 void Session::CloseVoluntarily() {
     if(!peer_ || peer_->state != ENET_PEER_STATE_CONNECTED) { Stop(); return; }
@@ -519,7 +582,7 @@ void Session::ClearPeerState() {
     peer_ = nullptr; ready_ = hasInput_ = false; inputQueue_.Clear(); sentInputs_.clear();
     hasSnapshot_ = hasMap_ = false; readyEpoch_ = 0;
     entities_.clear(); entityMotion_.clear(); entitySequences_.clear(); actions_.clear(); hasAction_ = false; worldReadyEpoch_ = 0; hasInventory_ = false; hasJournal_ = false; checkpointReceiver_.Reset();
-    presentation_.clear(); loadScreen_.clear(); media_.clear(); life_.clear(); hasLife_ = false;
+    presentation_.clear(); loadScreen_.clear(); media_.clear(); life_.clear(); hasLife_ = false; remoteName_.clear(); hasLobby_ = false;
     loading_ = false; worldAppliedEpoch_ = mapReadyAt_ = oldestBulkQueue_ = oldestBulkAt_ = 0;
 }
 void Session::Reject(const char* why) { fatal_ = true;
@@ -534,24 +597,36 @@ void Session::RecoverConnection(const char* why) {
 }
 void Session::Receive(const uint8_t* p, size_t n, uint8_t channel) {
     if (!ValidHeader(p, n)) { Reject("malformed packet or incompatible protocol"); return; }
+    // Le copie non sequenziate dell'avviso di caricamento (BeginMapLoad) possono
+    // superare il Welcome quando i pacchetti arrivano in disordine (jitter): un
+    // client non ancora pronto le ignora invece di chiudere il collegamento.
+    if (!ready_ && role_ == Role::Client && channel == 0 && n == 5 && p[4] == uint8_t(Message::Loading)) return;
     if (!ready_ && role_ == Role::Host && channel == 0 && n == 15 && p[4] == uint8_t(Message::Hello)) {
         const uint64_t identity = (uint64_t(R32(p + 5)) << 32) | R32(p + 9);
         if(!identity || !R16(p + 13) || (expectedIdentity_ && identity != expectedIdentity_)) { Reject("different resume identity"); return; }
         expectedIdentity_ = identity; remotePort_ = R16(p + 13);
-        auto welcome = Header(Message::Welcome); U32(welcome, 2); U32(welcome, uint32_t(identity_ >> 32)); U32(welcome, uint32_t(identity_)); U16(welcome, listenPort_);
+        auto welcome = Header(Message::Welcome); U32(welcome, guestId_); U32(welcome, uint32_t(identity_ >> 32)); U32(welcome, uint32_t(identity_)); U16(welcome, listenPort_);
         if (!Send(welcome, 0, true)) { Reject("cannot send Welcome"); return; }
         ready_ = true; fatal_ = false; ++generation_; SetLobbyReady(localReady_);
-        log_("[NET/CONNECTION] Protocol handshake accepted; Player assigned ID 2"); return;
+        log_("[NET/CONNECTION] Protocol handshake accepted; Player assigned ID " + std::to_string(guestId_)); return;
     }
-    if (!ready_ && role_ == Role::Client && channel == 0 && n == 19 && p[4] == uint8_t(Message::Welcome) && R32(p + 5) == 2) {
+    if (!ready_ && role_ == Role::Client && channel == 0 && n == 19 && p[4] == uint8_t(Message::Welcome) && R32(p + 5) > HostPlayerId && R32(p + 5) <= MaxPlayers) {
         const uint64_t identity = (uint64_t(R32(p + 9)) << 32) | R32(p + 13);
         if(!identity || !R16(p + 17) || (expectedIdentity_ && identity != expectedIdentity_)) { Reject("different host identity"); return; }
-        expectedIdentity_ = identity; remotePort_ = R16(p + 17);
+        expectedIdentity_ = identity; remotePort_ = R16(p + 17); guestId_ = uint8_t(R32(p + 5));
         ready_ = true; fatal_ = false; ++generation_; SetLobbyReady(localReady_);
-        log_("[NET/CONNECTION] Protocol handshake accepted; Player assigned ID 2"); return;
+        log_("[NET/CONNECTION] Protocol handshake accepted; Player assigned ID " + std::to_string(guestId_)); return;
     }
-    if(ready_ && channel == 0 && n == 8 && p[4] == uint8_t(Message::Peer) && p[5] <= 1 && R16(p + 6)) {
-        remoteReady_ = p[5] != 0; remotePort_ = R16(p + 6); return;
+    if(ready_ && channel == 0 && n >= 10 && p[4] == uint8_t(Message::Peer) && p[5] <= 1 && R16(p + 6)) {
+        size_t cursor = 8; std::string name;
+        if(!ReadString(p, n, cursor, name, MaxNameBytes) || cursor != n || (!name.empty() && !ValidName(name))) { Reject("invalid peer state"); return; }
+        if(name != remoteName_) log_("[NET/LOBBY] Partner name=" + name + " ready=" + std::to_string(p[5]));
+        remoteReady_ = p[5] != 0; remotePort_ = R16(p + 6); remoteName_ = name; return;
+    }
+    if(ready_ && role_ == Role::Client && channel == 0 && p[4] == uint8_t(Message::Lobby)) {
+        LobbyState lobby;
+        if(!DecodeLobby(p, n, lobby)) { Reject("invalid lobby state"); return; }
+        lobby_ = std::move(lobby); hasLobby_ = true; return;
     }
     if(ready_ && role_ == Role::Client && channel == 0 && n > 5 && p[4] == uint8_t(Message::LoadScreen)) {
         LoadScreenInfo info;
@@ -702,7 +777,7 @@ void Session::Receive(const uint8_t* p, size_t n, uint8_t channel) {
         if (!DecodeSnapshot(p, n, snapshot)) { Reject("invalid player snapshot"); return; }
         if (hasMap_ && snapshot.epoch == map_.epoch && (!hasSnapshot_ ||
             (snapshot.sequence - snapshot_.sequence != 0 && snapshot.sequence - snapshot_.sequence < 0x80000000u))) {
-            if(!hasSnapshot_ || ((snapshot_.players[1].flags ^ snapshot.players[1].flags) & 8))
+            if(!hasSnapshot_ || snapshot_.playerCount != snapshot.playerCount || ((snapshot_.players[1].flags ^ snapshot.players[1].flags) & 8))
                 log_("[NET/STATE] Received remote life snapshot dead=" + std::to_string((snapshot.players[1].flags & 8) ? 1 : 0) + " sequence=" + std::to_string(snapshot.sequence));
             if(channel == 0) ++snapshotBackups_;
             snapshot_ = snapshot; hasSnapshot_ = true;
@@ -716,10 +791,12 @@ void Session::Poll() {
     if (!host_) return;
     const uint32_t now = enet_time_get();
     if(closing_) {
-        ENetEvent event;
-        for(unsigned count=0; count<64 && enet_host_service(host_,&event,0)>0; ++count) {
-            if(event.type == ENET_EVENT_TYPE_RECEIVE) enet_packet_destroy(event.packet);
-            if(event.type == ENET_EVENT_TYPE_DISCONNECT) { Stop(); return; }
+        if(ownsHost_) {
+            ENetEvent event;
+            for(unsigned count=0; count<64 && enet_host_service(host_,&event,0)>0; ++count) {
+                if(event.type == ENET_EVENT_TYPE_RECEIVE) enet_packet_destroy(event.packet);
+                if(event.type == ENET_EVENT_TYPE_DISCONNECT) { Stop(); return; }
+            }
         }
         if(uint32_t(now-closeStarted_) >= 3000) Stop();
         else enet_host_flush(host_);
@@ -731,7 +808,8 @@ void Session::Poll() {
     BoundReliableRetries();
     ENetEvent e;
     // Bound work per logic tick; malformed peers cannot monopolize the game loop.
-    for (int count = 0; count < 64; ++count) {
+    // Con un HostTransport il socket è suo: gli eventi arrivano da HandleEvent.
+    for (int count = 0; ownsHost_ && count < 64; ++count) {
         const int serviced = enet_host_service(host_, &e, 0);
         if(serviced < 0) {
 #ifdef _WIN32
@@ -747,19 +825,29 @@ void Session::Poll() {
             break;
         }
         if(!serviced) break;
+        HandleEvent(e);
+        if (e.type == ENET_EVENT_TYPE_RECEIVE) enet_packet_destroy(e.packet);
+        if (!host_) return;
+    }
+    Maintain(now);
+}
+void Session::HandleEvent(const ENetEvent& e) {
+    if (!host_) return;
+    if (closing_) { if (e.type == ENET_EVENT_TYPE_DISCONNECT && e.peer == peer_) Stop(); return; }
+    const uint32_t now = enet_time_get();
         if (e.type == ENET_EVENT_TYPE_CONNECT) {
-            partnerLeftVoluntarily_ = false;
+            partnerLeftVoluntarily_ = kicked_ = false; disconnectedAt_ = 0;
             char address[64] = {}; enet_address_get_host_ip(&e.peer->address, address, sizeof(address)); remoteAddress_ = address; remoteReady_ = false;
             peer_ = e.peer; ready_ = hasInput_ = hasSnapshot_ = hasMap_ = false; readyEpoch_ = 0; started_ = enet_time_get(); inputQueue_.Clear(); sentInputs_.clear();
             loading_ = false; worldAppliedEpoch_ = mapReadyAt_ = 0;
             entities_.clear(); entityMotion_.clear(); entitySequences_.clear(); actions_.clear(); hasAction_ = false; worldReadyEpoch_ = 0; hasInventory_ = false; hasJournal_ = false; checkpointReceiver_.Reset();
-            presentation_.clear(); loadScreen_.clear(); media_.clear(); life_.clear(); hasLife_ = false;
+            presentation_.clear(); loadScreen_.clear(); media_.clear(); life_.clear(); hasLife_ = false; remoteName_.clear(); hasLobby_ = false;
             rttWindowMin_ = rttPreviousMin_ = rttWindowAt_ = 0;
             enet_peer_timeout(peer_, 8, OrdinaryTimeoutMinMs, OrdinaryTimeoutMaxMs);
             // BulkReady regulates the large reliable stream. RTT spikes during
             // loading/ACK bursts must not make ENet discard every player pose.
             enet_peer_throttle_configure(peer_, ENET_PEER_PACKET_THROTTLE_INTERVAL, ENET_PEER_PACKET_THROTTLE_SCALE, 0);
-            if (role_ == Role::Host && e.data != ProtocolVersion) { Reject("incompatible connect version"); continue; }
+            if (role_ == Role::Host && e.data != ProtocolVersion) { Reject("incompatible connect version"); return; }
             lastPacket_ = now;
             log_("[NET/CONNECTION] Peer connected; UDP payload cap=" + std::to_string(peer_->mtu) + " bytes");
                         if(role_ == Role::Client) {
@@ -768,9 +856,10 @@ void Session::Poll() {
             }
         } else if (e.type == ENET_EVENT_TYPE_RECEIVE) {
             if (e.peer == peer_) { lastPacket_ = now; Receive(e.packet->data, e.packet->dataLength, e.channelID); }
-            enet_packet_destroy(e.packet);
         } else if (e.type == ENET_EVENT_TYPE_DISCONNECT && e.peer == peer_) {
-            partnerLeftVoluntarily_ = e.data == VoluntaryDisconnectReason;
+            partnerLeftVoluntarily_ = e.data == VoluntaryDisconnectReason || e.data == KickedDisconnectReason;
+            disconnectedAt_ = now ? now : 1;
+            if(e.data == KickedDisconnectReason && role_ == Role::Client) { kicked_ = true; fatal_ = true; }
             peer_ = nullptr; ready_ = hasInput_ = false; inputQueue_.Clear(); sentInputs_.clear();
             log_("[NET/CONNECTION] Peer disconnected or timed out; remote reason=" + std::to_string(e.data) +
                 "; last received application packet age=" + std::to_string(uint32_t(now - lastPacket_)) + " ms");
@@ -779,7 +868,9 @@ void Session::Poll() {
             entities_.clear(); entityMotion_.clear(); entitySequences_.clear(); actions_.clear(); hasAction_ = false; worldReadyEpoch_ = 0; hasInventory_ = false; hasJournal_ = false; checkpointReceiver_.Reset();
             presentation_.clear(); loadScreen_.clear(); media_.clear(); life_.clear(); hasLife_ = false;
         }
-    }
+}
+void Session::Maintain(uint32_t now) {
+    now = enet_time_get();
     if (peer_ && !ready_ && uint32_t(enet_time_get() - started_) > 5000) { Reject("handshake timeout"); fatal_ = false; }
     bool hasOldest = false; uint32_t oldestQueue = 0;
     if(peer_ && ready_ && loading_ && role_ == Role::Host && readyEpoch_)
@@ -798,7 +889,7 @@ void Session::Poll() {
         // Negotiate a smaller MTU on a fresh peer. Changing it while fragments
         // are queued would leave old, oversized fragments permanently stuck.
         transportDatagramBytes_ = ConservativeDatagramBytes;
-        host_->mtu = transportDatagramBytes_;
+        if(ownsHost_) host_->mtu = transportDatagramBytes_;
         log_("[NET/TRANSPORT] Baseline ACK stall; retrying with UDP payload cap=576 bytes");
         RecoverConnection("baseline transport stalled");
     }
@@ -852,6 +943,13 @@ bool Session::ReadInput(PlayerInput& input) const {
     input = input_; return true;
 }
 uint32_t Session::Ping() const { return peer_ && ready_ ? peer_->roundTripTime : 0; }
+PeerStats Session::Stats() const {
+    PeerStats stats;
+    if(!peer_ || !ready_) return stats;
+    stats.rtt = peer_->roundTripTime; stats.rttVariance = peer_->roundTripTimeVariance;
+    stats.loss = float(peer_->packetLoss) / float(ENET_PEER_PACKET_LOSS_SCALE);
+    return stats;
+}
 uint32_t Session::ApplicationAgeMs() const { return peer_ && ready_ ? uint32_t(enet_time_get() - lastPacket_) : 0; }
 uint32_t Session::RttBaseline() const {
     if(!rttPreviousMin_) return rttWindowMin_;
@@ -874,7 +972,17 @@ bool Session::BulkLinkClear() const {
 void Session::SetLobbyReady(bool ready) {
     localReady_ = ready;
     if(!ready_) return;
-    auto out = Header(Message::Peer); out.push_back(ready ? 1 : 0); U16(out, listenPort_); Send(out, 0, true);
+    auto out = Header(Message::Peer); out.push_back(ready ? 1 : 0); U16(out, listenPort_); String(out, localName_); Send(out, 0, true);
+}
+void Session::SetLocalName(const std::string& name) {
+    if(!name.empty() && !ValidName(name)) return;
+    const bool changed = name != localName_; localName_ = name;
+    if(changed && ready_) SetLobbyReady(localReady_);
+}
+bool Session::SendLobby(const LobbyState& lobby) {
+    if(role_ != Role::Host || !ready_) return false;
+    const auto bytes = EncodeLobby(lobby);
+    return !bytes.empty() && Send(bytes, 0, true);
 }
 bool Session::SendSnapshot(const Snapshot& s) { return role_ == Role::Host && ready_ && IsMapReady(s.epoch) && Send(EncodeSnapshot(s), 1, false); }
 bool Session::SendSnapshotBackup(const Snapshot& s) {

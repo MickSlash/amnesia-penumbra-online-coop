@@ -364,6 +364,9 @@ cLuxSaveGame_SaveData *cLuxSaveHandler::CreateSaveGameData()
 		pSave->mPlayer2.FromPlayer(gpBase->mpPlayer2);
 		pSave->mbHasPlayer2 = true;
 	}
+	// Online fino a 4: anche i giocatori degli altri ospiti.
+	pSave->mvExtraPlayers.Clear();
+	if(gpBase->mpNetwork) gpBase->mpNetwork->SaveExtraPlayers(pSave->mvExtraPlayers);
 
 	////////////////////
 
@@ -512,6 +515,14 @@ void cLuxSaveHandler::LoadSaveGameData(cLuxSaveGame_SaveData *apSave)
 			gpBase->mpPlayer2->OnMapEnter(pCurrentMap);
 			gpBase->mpPlayer2->ReenterCurrentMoveState();
 		}
+		// Online fino a 4: gli altri ospiti come P2.
+		if(onlineHost && gpBase->mpNetwork) gpBase->mpNetwork->ForEachExtraPlayer([&]{
+			gpBase->mpPlayer2->DestroyWorldEntities(pCurrentMap);
+			gpBase->mpPlayer2->Reset();
+			gpBase->mpPlayer2->CreateWorldEntities(pCurrentMap);
+			gpBase->mpPlayer2->OnMapEnter(pCurrentMap);
+			gpBase->mpPlayer2->ReenterCurrentMoveState();
+		});
 	}
 	
 	///////////////////
@@ -546,6 +557,9 @@ void cLuxSaveHandler::LoadSaveGameData(cLuxSaveGame_SaveData *apSave)
 		//independent counts; pull them together before play resumes.
 		cLuxPlayer::CoopSyncSharedTinderboxes();
 	}
+	// Online fino a 4: stato dei giocatori degli altri ospiti (subito se ci
+	// sono, altrimenti quando ognuno rientra).
+	if(onlineHost) gpBase->mpNetwork->LoadExtraPlayers(apSave->mvExtraPlayers, pCurrentMap);
 	apSave->mInventory.ToInventory(pCurrentMap, gpBase->mpInventory);
     if(onlineHost) gpBase->mpNetwork->OnMapEnter(pCurrentMap);
 	apSave->mJournal.ToJournal(pCurrentMap, gpBase->mpJournal);

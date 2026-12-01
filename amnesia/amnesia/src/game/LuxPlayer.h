@@ -71,7 +71,7 @@ public:
 
 	void SetPlayerIndex(int alIdx){ mlPlayerIndex = alIdx; }
 	int GetPlayerIndex(){ return mlPlayerIndex; }
-	bool IsPlayer2(){ return mlPlayerIndex == 1; }
+	bool IsPlayer2() const { return mlPlayerIndex == 1; }
 
 	/**
 	 * Coop: entity and script code reads gpBase->mpPlayer to decide who to act
