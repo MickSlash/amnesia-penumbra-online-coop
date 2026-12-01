@@ -123,6 +123,9 @@ public:
     // di ospitare; con 2 la sessione è quella della 0.6.3 (un solo peer).
     void SetCapacity(int players);
     int Capacity() const { return mCapacity; }
+    // Capienza della sessione in corso: la propria sull'host, quella dell'host
+    // (dal roster) sul client.
+    int SessionCapacity() const { online::LobbyState lobby; return IsClientReplica() ? (mSession->ReadLobby(lobby) ? int(lobby.capacity) : 2) : mCapacity; }
     // Esegue fn con ciascun giocatore degli altri ospiti al posto di P2:
     // sull'host lega a turno i collegamenti dal secondo in poi, sul client
     // scambia gli avatar degli altri ospiti. Poi torna com'era.

@@ -30,6 +30,9 @@ param(
     [switch]$Rejoin,
     # Modalità dei nickname sopra i compagni (0..3; -1 = quella del gioco).
     [ValidateRange(-1,3)][int]$Nameplates = -1,
+    # Risoluzione della finestra dell'host (per esempio 1280x720) e screenshot
+    # della lobby (con -Lobby).
+    [ValidatePattern('^\d{3,4}x\d{3,4}$')][string]$HostResolution = '480x360',
     [switch]$Visual
 )
 # Prova con 2-4 istanze reali del gioco sullo stesso PC (protocollo 20):
@@ -127,11 +130,16 @@ $settingsPath = Join-Path $runPath 'settings.cfg'
 <Screen Width="480" Height="360" Display="0" FullScreen="false" Vsync="false" />
 <Physics PhysicsAccuracy="2" UpdatesPerSec="60" />
 <Sound Volume="0" />
+<Online AutoProfile="true" />
 '@ | Set-Content -LiteralPath $settingsPath -Encoding utf8
 $hostSettings = Join-Path $runPath 'host-settings.cfg'
-([IO.File]::ReadAllText($settingsPath) -replace 'ShowMenu="true"', 'ShowMenu="false"') | Set-Content -LiteralPath $hostSettings -Encoding utf8
+$hostSize = $HostResolution.Split('x')
+$hostText = [IO.File]::ReadAllText($settingsPath) -replace 'Width="480" Height="360"', "Width=`"$($hostSize[0])`" Height=`"$($hostSize[1])`""
+$hostLobbySettings = Join-Path $runPath 'host-lobby-settings.cfg'
+$hostText | Set-Content -LiteralPath $hostLobbySettings -Encoding utf8
+($hostText -replace 'ShowMenu="true"', 'ShowMenu="false"') | Set-Content -LiteralPath $hostSettings -Encoding utf8
 $baseConfig = [IO.File]::ReadAllText((Join-Path $gamePath 'config/main_init.cfg'))
-$names = @('AMNESIA_QA_NAMEPLATE_SHOT','AMNESIA_NET_TEST_IDENTITY','AMNESIA_NET_NAMEPLATES','AMNESIA_NET_TEST_PARTY_CAMPAIGN','AMNESIA_NET_TEST_PARTY_MAPS','AMNESIA_NET_TEST_LOBBY','AMNESIA_NET_TEST_PREDICTION','AMNESIA_NET_ROLE','AMNESIA_NET_PORT','AMNESIA_NET_ADDRESS','AMNESIA_NET_SMOKE_SECONDS','AMNESIA_NET_TEST_MOVEMENT','AMNESIA_NET_TEST_PARTY','AMNESIA_NET_PLAYERS','AMNESIA_NET_NAME','AMNESIA_NET_TEST_STEAM_FAKE','AMNESIA_NET_TEST_STEAM_JOIN','AMNESIA_NET_TEST_STEAM_FRIEND','AMNESIA_STEAM_PRESENCE')
+$names = @('AMNESIA_QA_LOBBY_SHOT','AMNESIA_QA_NAMEPLATE_SHOT','AMNESIA_NET_TEST_IDENTITY','AMNESIA_NET_NAMEPLATES','AMNESIA_NET_TEST_PARTY_CAMPAIGN','AMNESIA_NET_TEST_PARTY_MAPS','AMNESIA_NET_TEST_LOBBY','AMNESIA_NET_TEST_PREDICTION','AMNESIA_NET_ROLE','AMNESIA_NET_PORT','AMNESIA_NET_ADDRESS','AMNESIA_NET_SMOKE_SECONDS','AMNESIA_NET_TEST_MOVEMENT','AMNESIA_NET_TEST_PARTY','AMNESIA_NET_PLAYERS','AMNESIA_NET_NAME','AMNESIA_NET_TEST_STEAM_FAKE','AMNESIA_NET_TEST_STEAM_JOIN','AMNESIA_NET_TEST_STEAM_FRIEND','AMNESIA_STEAM_PRESENCE')
 $saved = @{}; foreach ($name in $names) { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
 $roles = @('host') + @(1..($Players-1) | ForEach-Object { "client$_" })
 $logs = @{}; $processes = @(); $relays = @(); $instances = @{}
@@ -167,7 +175,7 @@ try {
         $logs[$role] = Join-Path ([Environment]::GetFolderPath('MyDocuments')) "Amnesia/$profile/hpl.log"
         $init = $baseConfig -replace 'MainSaveFolder\s*=\s*"[^"]*"', "MainSaveFolder = `"$profile`""
         if ($Visual) { $init = $init -replace 'GameName\s*=\s*"[^"]*"', "GameName = `"Amnesia Online QA [$role]`"" }
-        $init = $init -replace 'DefaultMainSettings(SDL2)?\s*=\s*"[^"]*"', "DefaultMainSettings`$1 = `"$(if ($role -eq 'host' -and !$Lobby) { $hostSettings } else { $settingsPath })`""
+        $init = $init -replace 'DefaultMainSettings(SDL2)?\s*=\s*"[^"]*"', "DefaultMainSettings`$1 = `"$(if ($role -eq 'host' -and !$Lobby) { $hostSettings } elseif ($role -eq 'host') { $hostLobbySettings } else { $settingsPath })`""
         if ($role -eq 'host' -and !$Lobby) { $init = $init -replace 'File\s*=\s*"00_rainy_hall.map"', "File = `"$StartMap`"" }
         $initPath = Join-Path $runPath "$role-init.cfg"
         $init | Set-Content -LiteralPath $initPath -Encoding utf8
@@ -192,6 +200,7 @@ try {
             'AMNESIA_STEAM_PRESENCE' = $null
             'AMNESIA_NET_TEST_IDENTITY' = $(if ($client) { [string](1000 + $client) } else { $null })
             'AMNESIA_NET_NAMEPLATES' = $(if ($Nameplates -ge 0) { [string]$Nameplates } else { $null })
+            'AMNESIA_QA_LOBBY_SHOT' = $(if ($Lobby -and $role -eq 'host') { Join-Path $runPath "lobby-$HostResolution.bmp" } else { $null })
             'AMNESIA_QA_NAMEPLATE_SHOT' = $(if ($Nameplates -ge 1) { Join-Path $runPath "$role-nameplate.bmp" } else { $null })
         }
         $instances[$role] = @{ Init = $initPath; Env = $envs }

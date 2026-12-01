@@ -1325,6 +1325,10 @@ void cLuxNetwork::UpdateLobbyTest() {
             std::string why;
             if(StartAllowed(false, why)) { fail("start allowed before everyone was ready"); return; }
             NetLog("[NET/TEST] Lobby host sees players=" + std::to_string(expected) + names() + "; start refused while not ready");
+            if(const char* shot = std::getenv("AMNESIA_QA_LOBBY_SHOT")) {
+                cBitmap* bitmap = gpBase->mpEngine->GetGraphics()->GetLowLevel()->CopyFrameBufferToBitmap();
+                if(bitmap) { gpBase->mpEngine->GetResources()->GetBitmapLoaderHandler()->SaveBitmap(bitmap, cString::To16Char(shot), 0); hplDelete(bitmap); NetLog(std::string("[NET/TEST] Lobby screenshot saved ") + shot); }
+            }
             mLobbyTestStage = 2; mLobbyTestAt = now; return;
         }
         if(mLobbyTestStage == 2 && age > 2) {

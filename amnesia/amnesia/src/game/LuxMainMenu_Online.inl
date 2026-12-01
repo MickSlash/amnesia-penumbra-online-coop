@@ -78,6 +78,9 @@ private:
     cWidgetButton* invite = NULL;
     std::vector<uint64_t> friendIds; // 0 = overlay di Steam
     bool lobbyWasOpen = false;
+    // Il menu nasce prima che la rete legga nickname e capienza salvati: si
+    // riempiono al primo aggiornamento in cui ci sono.
+    bool nicknameFilled = false;
     void RefreshFriends() {
         friends->ClearItems(); friendIds.clear();
         if(!gpBase->mpNetwork->SteamAvailable()) {
@@ -127,6 +130,16 @@ private:
         auto& session = gpBase->mpNetwork->GetSession();
         const bool offline = session.GetRole() == online::Role::Offline;
         const bool host = session.GetRole() == online::Role::Host;
+        if(!nicknameFilled && !gpBase->mpNetwork->Nickname().empty()) {
+            nicknameFilled = true;
+            if(nickname->GetText().empty()) nickname->SetText(cString::To16Char(gpBase->mpNetwork->Nickname()));
+            capacity->SetSelectedItem(gpBase->mpNetwork->Capacity() - 2, false, false);
+        }
+        // In sessione i campi mostrano quella in corso (sono disattivati).
+        if(!offline) {
+            if(capacity->GetSelectedItem() != gpBase->mpNetwork->SessionCapacity() - 2) capacity->SetSelectedItem(gpBase->mpNetwork->SessionCapacity() - 2, false, false);
+            if(cString::To8Char(nickname->GetText()) != gpBase->mpNetwork->Nickname()) nickname->SetText(cString::To16Char(gpBase->mpNetwork->Nickname()));
+        }
         buttons[0]->SetEnabled(offline); buttons[1]->SetEnabled(offline);
         address->SetEnabled(offline); port->SetEnabled(offline); nickname->SetEnabled(offline); capacity->SetEnabled(offline);
         buttons[2]->SetEnabled(gpBase->mpNetwork->CanReconnect());
@@ -140,7 +153,7 @@ private:
         buttons[6]->SetEnabled(!offline);
         // Slot: l'host vede i propri posti, il client il roster dell'host.
         const auto roster = offline ? std::vector<cLuxNetwork::RosterEntry>() : gpBase->mpNetwork->Roster();
-        int shownCapacity = offline ? capacity->GetSelectedItem() + 2 : host ? gpBase->mpNetwork->Capacity() : std::max(2, int(roster.size()));
+        int shownCapacity = offline ? capacity->GetSelectedItem() + 2 : gpBase->mpNetwork->SessionCapacity();
         for(int i = 0; i < int(online::MaxPlayers); ++i) {
             const cLuxNetwork::RosterEntry* entry = NULL;
             for(const auto& candidate : roster) if(candidate.id == i + 1) entry = &candidate;
