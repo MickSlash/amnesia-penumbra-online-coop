@@ -525,6 +525,10 @@ void Session::BeginMapLoad() {
         log_("[NET/MAP] Loading barrier entered; transport grace enabled");
     }
 }
+uint32_t Session::DisconnectedMs() const {
+    if(peer_ || !disconnectedAt_) return 0;
+    return enet_time_get() - disconnectedAt_;
+}
 void Session::Kick() {
     if(role_ != Role::Host || !peer_) return;
     log_("[NET/LOBBY] Guest removed by the host");
@@ -832,7 +836,7 @@ void Session::HandleEvent(const ENetEvent& e) {
     if (closing_) { if (e.type == ENET_EVENT_TYPE_DISCONNECT && e.peer == peer_) Stop(); return; }
     const uint32_t now = enet_time_get();
         if (e.type == ENET_EVENT_TYPE_CONNECT) {
-            partnerLeftVoluntarily_ = kicked_ = false;
+            partnerLeftVoluntarily_ = kicked_ = false; disconnectedAt_ = 0;
             char address[64] = {}; enet_address_get_host_ip(&e.peer->address, address, sizeof(address)); remoteAddress_ = address; remoteReady_ = false;
             peer_ = e.peer; ready_ = hasInput_ = hasSnapshot_ = hasMap_ = false; readyEpoch_ = 0; started_ = enet_time_get(); inputQueue_.Clear(); sentInputs_.clear();
             loading_ = false; worldAppliedEpoch_ = mapReadyAt_ = 0;
@@ -854,6 +858,7 @@ void Session::HandleEvent(const ENetEvent& e) {
             if (e.peer == peer_) { lastPacket_ = now; Receive(e.packet->data, e.packet->dataLength, e.channelID); }
         } else if (e.type == ENET_EVENT_TYPE_DISCONNECT && e.peer == peer_) {
             partnerLeftVoluntarily_ = e.data == VoluntaryDisconnectReason || e.data == KickedDisconnectReason;
+            disconnectedAt_ = now ? now : 1;
             if(e.data == KickedDisconnectReason && role_ == Role::Client) { kicked_ = true; fatal_ = true; }
             peer_ = nullptr; ready_ = hasInput_ = false; inputQueue_.Clear(); sentInputs_.clear();
             log_("[NET/CONNECTION] Peer disconnected or timed out; remote reason=" + std::to_string(e.data) +

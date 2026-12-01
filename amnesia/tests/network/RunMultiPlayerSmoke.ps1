@@ -24,6 +24,12 @@ param(
     # Dopo la prova party: le 33 mappe della campagna, una dopo l'altra, con
     # mondo applicato e punto di comparsa valido per tutti (AMNESIA_NET_TEST_PARTY_MAPS).
     [switch]$Maps,
+    # Con 3-4 giocatori: dopo la prova party il client 1 si chiude di colpo,
+    # resta assente più di 45 s (gli altri continuano) e rientra dallo stesso PC
+    # (stessa identità): riprende il suo posto.
+    [switch]$Rejoin,
+    # Modalità dei nickname sopra i compagni (0..3; -1 = quella del gioco).
+    [ValidateRange(-1,3)][int]$Nameplates = -1,
     [switch]$Visual
 )
 # Prova con 2-4 istanze reali del gioco sullo stesso PC (protocollo 20):
@@ -37,7 +43,8 @@ $ErrorActionPreference = 'Stop'
 $gamePath = (Resolve-Path -LiteralPath $GameDirectory).Path
 $exePath = (Resolve-Path -LiteralPath $Executable).Path
 $repoPath = (Resolve-Path -LiteralPath "$PSScriptRoot/../..").Path
-$runPath = Join-Path $repoPath "build/multiplayer/p${Players}_$(if ($Lobby) { 'lobby' } elseif ($Maps) { 'maps' } elseif ($Campaign) { 'campaign' } elseif ($SteamFake) { 'steam' } else { $NetworkProfile })"
+if ($Rejoin -and $Players -lt 3) { throw 'Rejoin needs 3 or 4 players' }
+$runPath = Join-Path $repoPath "build/multiplayer/p${Players}_$(if ($Lobby) { 'lobby' } elseif ($Rejoin) { 'rejoin' } elseif ($Maps) { 'maps' } elseif ($Campaign) { 'campaign' } elseif ($SteamFake) { 'steam' } else { $NetworkProfile })"
 if ($SteamFake -and $NetworkProfile -ne 'none') { throw 'SteamFake uses the message bridge; choose NetworkProfile none' }
 New-Item -ItemType Directory -Force -Path $runPath | Out-Null
 $runId = [DateTime]::UtcNow.ToString('yyyyMMddHHmmss') + '_' + [Guid]::NewGuid().ToString('N').Substring(0,8)
@@ -124,10 +131,25 @@ $settingsPath = Join-Path $runPath 'settings.cfg'
 $hostSettings = Join-Path $runPath 'host-settings.cfg'
 ([IO.File]::ReadAllText($settingsPath) -replace 'ShowMenu="true"', 'ShowMenu="false"') | Set-Content -LiteralPath $hostSettings -Encoding utf8
 $baseConfig = [IO.File]::ReadAllText((Join-Path $gamePath 'config/main_init.cfg'))
-$names = @('AMNESIA_NET_TEST_PARTY_CAMPAIGN','AMNESIA_NET_TEST_PARTY_MAPS','AMNESIA_NET_TEST_LOBBY','AMNESIA_NET_TEST_PREDICTION','AMNESIA_NET_ROLE','AMNESIA_NET_PORT','AMNESIA_NET_ADDRESS','AMNESIA_NET_SMOKE_SECONDS','AMNESIA_NET_TEST_MOVEMENT','AMNESIA_NET_TEST_PARTY','AMNESIA_NET_PLAYERS','AMNESIA_NET_NAME','AMNESIA_NET_TEST_STEAM_FAKE','AMNESIA_NET_TEST_STEAM_JOIN','AMNESIA_NET_TEST_STEAM_FRIEND','AMNESIA_STEAM_PRESENCE')
+$names = @('AMNESIA_QA_NAMEPLATE_SHOT','AMNESIA_NET_TEST_IDENTITY','AMNESIA_NET_NAMEPLATES','AMNESIA_NET_TEST_PARTY_CAMPAIGN','AMNESIA_NET_TEST_PARTY_MAPS','AMNESIA_NET_TEST_LOBBY','AMNESIA_NET_TEST_PREDICTION','AMNESIA_NET_ROLE','AMNESIA_NET_PORT','AMNESIA_NET_ADDRESS','AMNESIA_NET_SMOKE_SECONDS','AMNESIA_NET_TEST_MOVEMENT','AMNESIA_NET_TEST_PARTY','AMNESIA_NET_PLAYERS','AMNESIA_NET_NAME','AMNESIA_NET_TEST_STEAM_FAKE','AMNESIA_NET_TEST_STEAM_JOIN','AMNESIA_NET_TEST_STEAM_FRIEND','AMNESIA_STEAM_PRESENCE')
 $saved = @{}; foreach ($name in $names) { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
 $roles = @('host') + @(1..($Players-1) | ForEach-Object { "client$_" })
-$logs = @{}; $processes = @(); $relays = @()
+$logs = @{}; $processes = @(); $relays = @(); $instances = @{}
+function Start-Instance([string]$role) {
+    foreach ($entry in $instances[$role].Env.GetEnumerator()) { [Environment]::SetEnvironmentVariable($entry.Key, $entry.Value) }
+    $style = if ($Visual) { 'Normal' } else { 'Hidden' }
+    return Start-Process -FilePath $exePath -WorkingDirectory $gamePath -ArgumentList $instances[$role].Init -WindowStyle $style -PassThru
+}
+function Read-Log([string]$path) {
+    if (!(Test-Path $path)) { return '' }
+    $stream = [IO.File]::Open($path, 'Open', 'Read', 'ReadWrite')
+    try { return (New-Object IO.StreamReader($stream)).ReadToEnd() } finally { $stream.Dispose() }
+}
+function Wait-Log([string]$role, [string]$marker, [int]$seconds) {
+    $until = [DateTime]::UtcNow.AddSeconds($seconds)
+    while ([DateTime]::UtcNow -lt $until) { if ((Read-Log $logs[$role]).Contains($marker)) { return $true }; Start-Sleep -Milliseconds 500 }
+    return $false
+}
 $shellPath = (Get-Process -Id $PID).Path
 try {
     foreach ($role in $roles) {
@@ -149,28 +171,51 @@ try {
         if ($role -eq 'host' -and !$Lobby) { $init = $init -replace 'File\s*=\s*"00_rainy_hall.map"', "File = `"$StartMap`"" }
         $initPath = Join-Path $runPath "$role-init.cfg"
         $init | Set-Content -LiteralPath $initPath -Encoding utf8
-        [Environment]::SetEnvironmentVariable('AMNESIA_NET_ROLE', $(if ($role -eq 'host') { 'host' } else { 'client' }))
-        [Environment]::SetEnvironmentVariable('AMNESIA_NET_PORT', [string]$connectPort)
-        [Environment]::SetEnvironmentVariable('AMNESIA_NET_ADDRESS', '127.0.0.1')
-        [Environment]::SetEnvironmentVariable('AMNESIA_NET_SMOKE_SECONDS', [string]$Duration)
-        [Environment]::SetEnvironmentVariable('AMNESIA_NET_TEST_LOBBY', $(if ($Lobby) { '1' } else { $null }))
-        [Environment]::SetEnvironmentVariable('AMNESIA_NET_TEST_PARTY_CAMPAIGN', $(if ($Campaign -and $role -eq 'host') { '1' } else { $null }))
-        [Environment]::SetEnvironmentVariable('AMNESIA_NET_TEST_PARTY_MAPS', $(if ($Maps -and $role -eq 'host') { '1' } else { $null }))
-        [Environment]::SetEnvironmentVariable('AMNESIA_NET_TEST_MOVEMENT', $(if ($role -ne 'host' -and !$Lobby) { '1' } else { $null }))
-        # Il movimento di prova passa dalla previsione, come quello di un giocatore:
-        # le correzioni misurate sono quelle reali.
-        [Environment]::SetEnvironmentVariable('AMNESIA_NET_TEST_PREDICTION', $(if ($role -ne 'host' -and !$Lobby) { '1' } else { $null }))
-        [Environment]::SetEnvironmentVariable('AMNESIA_NET_TEST_PARTY', $(if ($Lobby) { $null } else { '1' }))
-        [Environment]::SetEnvironmentVariable('AMNESIA_NET_PLAYERS', [string]$Players)
-        [Environment]::SetEnvironmentVariable('AMNESIA_NET_NAME', $(if ($role -eq 'host') { 'QAHost' } else { "QAGuest$client" }))
-        [Environment]::SetEnvironmentVariable('AMNESIA_NET_TEST_STEAM_FAKE', $(if ($SteamFake) { [string]($Port + 100 + $client) } else { $null }))
-        [Environment]::SetEnvironmentVariable('AMNESIA_NET_TEST_STEAM_JOIN', $(if ($SteamFake -and $client) { [string]($Port + 100) } else { $null }))
-        [Environment]::SetEnvironmentVariable('AMNESIA_NET_TEST_STEAM_FRIEND', $(if ($SteamFake -and !$client) { [string]($Port + 101) } else { $null }))
-        [Environment]::SetEnvironmentVariable('AMNESIA_STEAM_PRESENCE', $null)
-        $style = if ($Visual) { 'Normal' } else { 'Hidden' }
-        $processes += Start-Process -FilePath $exePath -WorkingDirectory $gamePath -ArgumentList $initPath -WindowStyle $style -PassThru
+        $envs = [ordered]@{
+            'AMNESIA_NET_ROLE' = $(if ($role -eq 'host') { 'host' } else { 'client' })
+            'AMNESIA_NET_PORT' = [string]$connectPort
+            'AMNESIA_NET_ADDRESS' = '127.0.0.1'
+            'AMNESIA_NET_SMOKE_SECONDS' = [string]$Duration
+            'AMNESIA_NET_TEST_LOBBY' = $(if ($Lobby) { '1' } else { $null })
+            'AMNESIA_NET_TEST_PARTY_CAMPAIGN' = $(if ($Campaign -and $role -eq 'host') { '1' } else { $null })
+            'AMNESIA_NET_TEST_PARTY_MAPS' = $(if ($Maps -and $role -eq 'host') { '1' } else { $null })
+            'AMNESIA_NET_TEST_MOVEMENT' = $(if ($role -ne 'host' -and !$Lobby) { '1' } else { $null })
+            # Il movimento di prova passa dalla previsione, come quello di un giocatore:
+            # le correzioni misurate sono quelle reali.
+            'AMNESIA_NET_TEST_PREDICTION' = $(if ($role -ne 'host' -and !$Lobby) { '1' } else { $null })
+            'AMNESIA_NET_TEST_PARTY' = $(if ($Lobby) { $null } else { '1' })
+            'AMNESIA_NET_PLAYERS' = [string]$Players
+            'AMNESIA_NET_NAME' = $(if ($role -eq 'host') { 'QAHost' } else { "QAGuest$client" })
+            'AMNESIA_NET_TEST_STEAM_FAKE' = $(if ($SteamFake) { [string]($Port + 100 + $client) } else { $null })
+            'AMNESIA_NET_TEST_STEAM_JOIN' = $(if ($SteamFake -and $client) { [string]($Port + 100) } else { $null })
+            'AMNESIA_NET_TEST_STEAM_FRIEND' = $(if ($SteamFake -and !$client) { [string]($Port + 101) } else { $null })
+            'AMNESIA_STEAM_PRESENCE' = $null
+            'AMNESIA_NET_TEST_IDENTITY' = $(if ($client) { [string](1000 + $client) } else { $null })
+            'AMNESIA_NET_NAMEPLATES' = $(if ($Nameplates -ge 0) { [string]$Nameplates } else { $null })
+            'AMNESIA_QA_NAMEPLATE_SHOT' = $(if ($Nameplates -ge 1) { Join-Path $runPath "$role-nameplate.bmp" } else { $null })
+        }
+        $instances[$role] = @{ Init = $initPath; Env = $envs }
+        $processes += Start-Instance $role
         # L'host carica la mappa prima che arrivino gli ospiti; poi uno alla volta.
         Start-Sleep -Seconds $(if ($role -eq 'host') { 4 } else { 2 })
+    }
+    if ($Rejoin) {
+        if (!(Wait-Log 'host' "PASS party host players=$Players" 120)) { throw 'Party did not start before the rejoin test' }
+        Start-Sleep -Seconds 3
+        Copy-Item $logs['client1'] (Join-Path $runPath 'client1-first.log') -Force
+        Stop-Process -Id $processes[1].Id -Force   # il client 1 si chiude di colpo
+        if (!(Wait-Log 'host' 'Player 2 absent; the campaign continues' 80)) { throw 'Host did not mark player 2 absent after 45 s' }
+        Write-Output 'PASS: player 2 crashed; after 45 s the host marks it absent and the campaign continues'
+        Start-Sleep -Seconds 8
+        $absentAt = (Read-Log $logs['host']).IndexOf('Player 2 absent')
+        $after = (Read-Log $logs['host']).Substring($absentAt)
+        $values = [regex]::Matches($after, 'id3_moved_m=([0-9.]+)') | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique
+        if (@($values).Count -lt 2) { throw 'Player 3 did not keep moving while player 2 was absent' }
+        Write-Output "PASS: player 3 kept moving while player 2 was absent ($(@($values).Count) different positions)"
+        $processes[1] = Start-Instance 'client1'
+        if (!(Wait-Log 'host' 'Partner reconnected; rebuilding authoritative baseline player=2 (was absent)' 90)) { throw 'Returning player 2 did not get its slot back' }
+        if (!(Wait-Log 'client1' "PASS party client id=2 players=$Players" 120)) { throw 'Returning player 2 did not receive the running game' }
+        Write-Output 'PASS: player 2 restarted from the same PC, got slot 2 back and the running game'
     }
     $deadline = [DateTime]::UtcNow.AddSeconds($Duration + 60)
     while (@($processes | Where-Object { !$_.HasExited }).Count -gt 0 -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 250 }
@@ -233,6 +278,7 @@ try {
         } else {
             $match = [regex]::Match($log, "PASS party client id=(\d) players=$Players")
             if (!$match.Success) { throw "$role did not receive and see every player" }
+            if (!$Lobby -and !$Rejoin -and !$log.Contains('[NET/BUGMARK] player=')) { throw "$role did not write the F9 bug marker" }
             Write-Output "PASS: $role (player $($match.Groups[1].Value)) receives $Players players and sees the others move"
             $rtt = [regex]::Matches($log, '\[NET/STATS\] rtt_ms=(\d+) rtt_variance_ms=(\d+) reliable_loss_per_mille=(\d+)') | Select-Object -Skip 1
             $pred = [regex]::Matches($log, 'poses=(\d+) over_2cm=(\d+) over_10cm=(\d+) mean_cm=([0-9.]+) max_cm=([0-9.]+)')
@@ -249,6 +295,11 @@ try {
             if ($gaps.Count) { $line += " snapshot_gap_avg_ms=" + $gaps[$gaps.Count-1].Groups[1].Value + " snapshot_gap_max_ms=" + (($gaps | ForEach-Object { [int]$_.Groups[2].Value } | Measure-Object -Maximum).Maximum) }
             Write-Output $line
         }
+    }
+    if ($Nameplates -ge 1) {
+        $plates = foreach ($role in $roles) { [regex]::Matches([IO.File]::ReadAllText((Join-Path $runPath "$role.log")), 'Nameplate shown for player (\d) name=(\S+) mode=\d distance_m=([0-9.]+) color=([0-9.,]+)') | ForEach-Object { "${role}: player $($_.Groups[1].Value) '$($_.Groups[2].Value)' at $($_.Groups[3].Value) m colour $($_.Groups[4].Value)" } }
+        if (!$plates) { throw 'No nameplate was drawn' }
+        foreach ($line in $plates) { Write-Output "NAMEPLATE: $line" }
     }
     foreach ($r in $relays) { if (!$r.HasExited) { $r.WaitForExit(60000) | Out-Null } }
     for ($i = 1; $i -lt $Players; ++$i) { $relayLog = Join-Path $runPath "relay$i.log"; if (Test-Path $relayLog) { Write-Output ("RELAY client${i}: " + ((Get-Content $relayLog) -join ' ')) } }

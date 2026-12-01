@@ -74,6 +74,8 @@ struct cLuxNetLink {
     uint32_t mUnsendableLoggedEpoch[2] = {0, 0}; // journal, inventory
     // Un'interazione appena applicata: replica del mondo a questo ospite subito.
     bool mReplicateNow = false;
+    // Con 3-4 giocatori: questo ospite è già stato segnalato come assente.
+    bool mAbsentLogged = false;
     // Roster della lobby già mandato a questo ospite.
     std::vector<uint8_t> mLobbyBytes;
     std::chrono::steady_clock::time_point mLobbySentAt;
@@ -255,6 +257,8 @@ private:
     int mRosterKey = 0, mOverlayKey = 0, mBugKey = 0;
     float mFrameTimeAvg = 0;
     std::map<uint8_t, std::string> mRosterNames;
+    std::map<uint8_t, bool> mTestNameplatesLogged;
+    int mNameplateShotFrames = -1; bool mPartyBugMarked = false;
     std::chrono::steady_clock::time_point mRosterNamesAt;
     std::chrono::steady_clock::time_point mPartyLogAt;
     bool mPartyHostPassed = false, mPartyTargetsDone = false, mPartyClientPassed = false;

@@ -174,6 +174,7 @@ void cLuxNetwork::OnStart() {
     }
     if(const char* players = std::getenv("AMNESIA_NET_PLAYERS")) mCapacity = std::max(2, std::min(int(online::MaxPlayers), std::atoi(players)));
     mNameplateMode = std::max(0, std::min(3, gpBase->mpMainConfig->GetInt("Online","Nameplates",2)));
+    if(const char* plates = std::getenv("AMNESIA_NET_NAMEPLATES")) mNameplateMode = std::max(0, std::min(3, std::atoi(plates)));
     {
         // Tasti configurabili (F6..F11): elenco compagni, rete, bug.
         auto key = [](const tString& name, eKey fallback) {
@@ -192,6 +193,9 @@ void cLuxNetwork::OnStart() {
         gpBase->mpMainConfig->SetString("Online","ResumeIdentity",std::to_string(mSession->LocalIdentity()));
         if(gpBase->mbSaveConfigAtExit) gpBase->mpMainConfig->Save();
     }
+    // Prove: identità fissa per istanza (i profili di prova non salvano la
+    // configurazione), così un client riavviato rientra come lo stesso PC.
+    if(const char* fixed = std::getenv("AMNESIA_NET_TEST_IDENTITY")) { const uint64_t value = std::strtoull(fixed, NULL, 10); if(value) mSession->SetLocalIdentity(value); }
     mOriginalFocusWait = gpBase->mpEngine->GetWaitIfAppOutOfFocus();
     const char* smoke = std::getenv("AMNESIA_NET_SMOKE_SECONDS");
     if (smoke && Port(smoke, mSmokeSeconds) && mSmokeSeconds <= 900)
@@ -611,6 +615,7 @@ void cLuxNetwork::UpdatePartyTest(cLuxMap* map) {
         // L'host non cammina: si contano gli altri ospiti (expected - 2).
         if(int(latest.playerCount) == expected && bodies == expected - 2 && moving >= expected - 2 && mClientMoved) {
             mPartyClientPassed = true;
+            if(!mPartyBugMarked) { mPartyBugMarked = true; MarkBug(); }
             NetLog("[NET/TEST] PASS party client id=" + std::to_string(mSession->GuestPlayerId()) + " players=" + std::to_string(expected) +
                 " avatars=" + std::to_string(bodies) + " moving=" + std::to_string(moving));
         }
@@ -697,11 +702,18 @@ void cLuxNetwork::UpdatePartyTest(cLuxMap* map) {
             NetLog(std::string("[NET/TEST] ") + (mine ? "Party item picked by its own player " : "FAIL party item went to someone else, player ") + std::to_string(id));
         });
         for(const auto& done : mPartyItemDone) all = all && done.second;
-        if(all) { mPartyItemsPassed = true; NetLog("[NET/TEST] PASS party every guest picked up its own item"); }
+        if(all) { mPartyItemsPassed = true; NetLog("[NET/TEST] PASS party every guest picked up its own item"); if(!mPartyBugMarked) { mPartyBugMarked = true; MarkBug(); } }
     }
     UpdatePartyCampaign(map, expected);
 }
 void cLuxNetwork::UpdateIdentityKeys() {
+    // Prova: uno screenshot qualche fotogramma dopo il primo nickname disegnato.
+    if(mNameplateShotFrames > 0 && --mNameplateShotFrames == 0) {
+        const char* path = std::getenv("AMNESIA_QA_NAMEPLATE_SHOT");
+        cBitmap* bitmap = gpBase->mpEngine->GetGraphics()->GetLowLevel()->CopyFrameBufferToBitmap();
+        if(bitmap && path) { gpBase->mpEngine->GetResources()->GetBitmapLoaderHandler()->SaveBitmap(bitmap, cString::To16Char(path), 0); NetLog(std::string("[NET/TEST] Nameplate screenshot saved ") + path); }
+        if(bitmap) hplDelete(bitmap);
+    }
     if(mSession->GetRole() == online::Role::Offline || !gpBase->mpMapHandler->GetCurrentMap()) return;
     auto* keyboard = gpBase->mpEngine->GetInput()->GetKeyboard();
     mRosterKeyDown = keyboard->KeyIsDown(eKey(mRosterKey));
@@ -769,7 +781,9 @@ void cLuxNetwork::DrawCompanions() {
         const cVector3f toHead = head - camera->GetPosition();
         const float distance = toHead.Length();
         const float maxDistance = mNameplateMode == 1 ? 25.0f : mNameplateMode == 2 ? 15.0f : 8.0f;
-        if(distance < 0.3f || distance > maxDistance) continue;
+        // Sotto un metro il compagno riempie la vista (e la testa è al bordo):
+        // niente nome.
+        if(distance < 1.0f || distance > maxDistance) continue;
         if(mNameplateMode == 2) {
             // Guardando il compagno: entro ~7 gradi dalla direzione di vista.
             const float cosine = cMath::Vector3Dot(toHead / distance, camera->GetForward());
@@ -780,7 +794,8 @@ void cLuxNetwork::DrawCompanions() {
         if(!gpBase->mpMapHelper->CheckLineOfSight(camera->GetPosition(), head, true) &&
            !gpBase->mpMapHelper->CheckLineOfSight(camera->GetPosition(), other->GetCamera()->GetPosition() - cVector3f(0, 0.5f, 0), true)) continue;
         const cVector3f clip = cMath::MatrixMulDivideW(viewProjection, head);
-        if(std::fabs(clip.x) > 1.1f || std::fabs(clip.y) > 1.1f) continue;
+        // Solo se il testo sta tutto nell'inquadratura.
+        if(std::fabs(clip.x) > 0.85f || clip.y > 0.9f || clip.y < -0.9f) continue;
         const cVector2f screen((clip.x * 0.5f + 0.5f) * virtualSize.x, (0.5f - clip.y * 0.5f) * virtualSize.y);
         auto name = mRosterNames.find(id);
         const std::string text = name != mRosterNames.end() && !name->second.empty() ? name->second : "Player " + std::to_string(id);
@@ -789,6 +804,12 @@ void cLuxNetwork::DrawCompanions() {
         const float size = std::max(11.0f, std::min(17.0f, 20.0f - distance * 0.6f));
         gpBase->mpGameHudSet->DrawFont(gpBase->mpDefaultFont, cVector3f(screen.x, screen.y, 25), cVector2f(size, size), color,
             eFontAlign_Center, eGuiMaterial_FontNormal, cString::UTF8ToWChar(text).c_str());
+        if(mSmokeSeconds && !mTestNameplatesLogged[id]) {
+            mTestNameplatesLogged[id] = true;
+            if(mNameplateShotFrames < 0 && std::getenv("AMNESIA_QA_NAMEPLATE_SHOT")) mNameplateShotFrames = 3;
+            NetLog("[NET/TEST] Nameplate shown for player " + std::to_string(id) + " name=" + text + " mode=" + std::to_string(mNameplateMode) +
+                " distance_m=" + std::to_string(distance) + " color=" + std::to_string(color.r) + "," + std::to_string(color.g) + "," + std::to_string(color.b));
+        }
     }
     if(!mRosterKeyDown) return;
     // Elenco dei compagni (F6): nome, ruolo, vivo/morto, collegato, ping. Niente posizioni.
@@ -1109,13 +1130,19 @@ void cLuxNetwork::UpdateLinkConnection() {
             mInputLeaseSeen = mInputLeasePaused = false; mPrediction.Clear(); mVerticalPrediction.Clear(); mLocalInputButtons=0;
             mJournalTestLastEpoch = 0;
             if(IsClientReplica()) { mEpoch = 0; mBaselineApplied = false; mAppliedInventory = false; }
-            if(mRecovering) NetLog("[NET/RECOVERY] Partner reconnected; rebuilding authoritative baseline");
+            if(mRecovering) NetLog("[NET/RECOVERY] Partner reconnected; rebuilding authoritative baseline" +
+                std::string(HostingMany() ? " player=" + std::to_string(BoundPlayerId()) + (mAbsentLogged ? " (was absent)" : "") : ""));
+            mAbsentLogged = false;
         }
         mEverConnected = true; mRecovering = false;
         mMigrationHost = false; mMigrationAttempted = false;
     } else if(mEverConnected && mSession->GetRole() != online::Role::Offline) {
         if(mSession->PartnerLeftVoluntarily()) mInputLeaseSeen = mInputLeasePaused = false;
-        if(!mRecovering) { mRecovering = true; mRecoveryStart = connectionNow; mRetryAt = connectionNow; NetLog("[NET/RECOVERY] Connection lost; campaign paused for recovery"); }
+        if(!mRecovering) { mRecovering = true; mRecoveryStart = connectionNow; mRetryAt = connectionNow; NetLog("[NET/RECOVERY] Connection lost; campaign paused for recovery" + std::string(HostingMany() ? " player=" + std::to_string(BoundPlayerId()) : "")); }
+        if(HostingMany() && !mAbsentLogged && (mSession->PartnerLeftVoluntarily() || connectionNow - mRecoveryStart > std::chrono::seconds(AbsentAfterSeconds()))) {
+            mAbsentLogged = true;
+            NetLog("[NET/RECOVERY] Player " + std::to_string(BoundPlayerId()) + " absent; the campaign continues for the others until they return");
+        }
         if(IsClientReplica() && mSession->RetryAllowed() && !mSession->AttemptActive() && connectionNow >= mRetryAt) {
             mSession->StartClient(mConnectAddress, mConnectPort, true); mRetryAt = connectionNow + std::chrono::seconds(1);
         }

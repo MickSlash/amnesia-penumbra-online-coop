@@ -12,6 +12,7 @@ bool IsHello(const ENetEvent& e) {
         ((uint16_t(p[2]) << 8) | p[3]) == ProtocolVersion && p[4] == uint8_t(Message::Hello);
 }
 constexpr uint32_t PendingTimeoutMs = 5000;
+constexpr uint32_t AbsentSlotMs = 45000;
 }
 HostTransport::HostTransport(Logger logger) : log_([logger](const std::string& line) {
     logger(line + " [t=" + std::to_string(enet_time_get()) + "ms]");
@@ -67,6 +68,13 @@ Session* HostTransport::Choose(uint64_t identity) const {
     for(size_t i = 0; i < guests_.size() && i < openSlots_; ++i) {
         auto* s = guests_[i];
         if(s->HostAttached() && !s->AttemptActive() && s->PartnerLeftVoluntarily()) { s->ForgetIdentity(); return s; }
+    }
+    // Nessun posto libero: il posto di un ospite assente da più di 45 s (per
+    // esempio con un profilo nuovo e quindi un'identità diversa). Chi entra
+    // eredita quel giocatore; l'assente, se torna, trova il posto occupato.
+    for(size_t i = 0; i < guests_.size() && i < openSlots_; ++i) {
+        auto* s = guests_[i];
+        if(s->HostAttached() && !s->AttemptActive() && s->DisconnectedMs() > AbsentSlotMs) { s->ForgetIdentity(); return s; }
     }
     return nullptr;
 }

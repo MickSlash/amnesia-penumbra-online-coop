@@ -217,6 +217,9 @@ public:
     // sessione e ne dimentica l'identità (il posto torna libero).
     bool Kicked() const { return kicked_; }
     void Kick();
+    // Host: da quanto il peer di questa sessione se n'è andato (0 se collegato
+    // o mai collegato).
+    uint32_t DisconnectedMs() const;
     // Fault injection used only by the opt-in QA driver. Retain session identity.
     void SuspendTransportForTest();
     void Poll(); // non-blocking; caller owns scheduling
@@ -347,7 +350,7 @@ private:
     uint32_t generation_ = 0;
     bool fatal_ = false, localReady_ = true, remoteReady_ = false;
     bool closing_ = false, partnerLeftVoluntarily_ = false, kicked_ = false;
-    uint32_t closeStarted_ = 0;
+    uint32_t closeStarted_ = 0, disconnectedAt_ = 0;
     uint16_t listenPort_ = DefaultPort, remotePort_ = DefaultPort;
     std::string remoteAddress_;
     CheckpointReceiver checkpointReceiver_;
