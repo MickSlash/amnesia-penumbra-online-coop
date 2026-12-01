@@ -58,6 +58,7 @@ Add-Type -Path $Source
 <Engine LimitFPS="true" />
 <Screen Width="960" Height="720" Display="0" FullScreen="false" Vsync="false" />
 <Physics PhysicsAccuracy="2" UpdatesPerSec="60" />
+<Sound Volume="0" />
 <Game ShowSubtitles="true" />
 '@ | Set-Content -LiteralPath $settings -Encoding utf8
         $init = [IO.File]::ReadAllText((Join-Path $game 'config/main_init.cfg'))

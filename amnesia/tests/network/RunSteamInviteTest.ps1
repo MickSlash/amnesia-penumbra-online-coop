@@ -66,6 +66,7 @@ try {
 <Engine LimitFPS="true" />
 <Screen Width="$width" Height="$height" Display="0" FullScreen="false" Vsync="false" />
 <Physics PhysicsAccuracy="2" UpdatesPerSec="60" />
+<Sound Volume="0" />
 <Online AutoProfile="true" />
 "@ | Set-Content -LiteralPath $settings -Encoding utf8
         $init = $baseConfig -replace 'MainSaveFolder\s*=\s*"[^"]*"', "MainSaveFolder = `"$profile`""
