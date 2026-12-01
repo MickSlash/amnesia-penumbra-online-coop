@@ -12,6 +12,7 @@
 #include "InputQueue.h"
 struct _ENetHost;
 struct _ENetPeer;
+struct _ENetEvent;
 namespace online {
 // 12: enemies stream unreliable motion like props; older peers would drop it.
 // 13: lean buttons in client input; mirrored entity scales (18_cistern Slime_20).
@@ -27,8 +28,17 @@ namespace online {
 //     simulati e la previsione del client veniva corretta.
 // 18: lo snapshot porta l'inclinazione (Q/E) di ogni giocatore separata dal
 //     resto: il client la calcola da sé per la propria visuale.
-constexpr uint16_t ProtocolVersion = 19;
+// 20: da 2 a 4 giocatori. Welcome assegna l'ID 2..4; snapshot e Life portano
+//     da 2 a 4 giocatori con il loro ID (players[0] l'host, players[1] il
+//     destinatario, poi gli altri ospiti); Peer porta il nickname; nuovo
+//     messaggio Lobby con il roster; Presentation::target è l'ID (0 = tutti).
+constexpr uint16_t ProtocolVersion = 20;
+constexpr size_t MaxPlayers = 4;
+constexpr uint8_t HostPlayerId = 1;
+constexpr size_t MaxNameBytes = 24;
 constexpr uint32_t VoluntaryDisconnectReason = 0x414f0001;
+// Protocollo 20: l'host ha tolto il giocatore dalla lobby (niente ripresa).
+constexpr uint32_t KickedDisconnectReason = 0x414f0002;
 constexpr uint16_t DefaultPort = 27020;
 // ENet timeout outside map loads. ENet drops a peer once an unacknowledged
 // reliable packet is this old; 3 s let a short host stall (an unannounced load,
@@ -41,7 +51,7 @@ constexpr uint32_t ConservativeDatagramBytes = 576;
 // reliable packet. A 256 KiB cap can reject the very retransmit that drains it.
 constexpr uint32_t TransportWaitingDataBytes = 4 * 1024 * 1024;
 enum class Role { Offline, Host, Client };
-enum class Message : uint8_t { Hello = 1, Welcome = 2, Input = 3, Snapshot = 4, Map = 5, MapReady = 6, Entity = 7, Action = 8, WorldReady = 9, Inventory = 10, Presentation = 11, Life = 12, Media = 13, Journal = 14, Peer = 15, Checkpoint = 16, CheckpointAck = 17, Loading = 18, WorldApplied = 19, InputBatch = 20, LoadScreen = 21 };
+enum class Message : uint8_t { Hello = 1, Welcome = 2, Input = 3, Snapshot = 4, Map = 5, MapReady = 6, Entity = 7, Action = 8, WorldReady = 9, Inventory = 10, Presentation = 11, Life = 12, Media = 13, Journal = 14, Peer = 15, Checkpoint = 16, CheckpointAck = 17, Loading = 18, WorldApplied = 19, InputBatch = 20, LoadScreen = 21, Lobby = 22 };
 struct JournalEntry {
     uint8_t kind = 0; // note, diary, quest
     bool active = true;
@@ -56,7 +66,7 @@ enum class PresentationKind : uint8_t { Note = 1, Diary = 2, Voice = 3, Message 
 struct Presentation {
     uint32_t epoch = 0;
     PresentationKind kind = PresentationKind::Message;
-    uint8_t target = 0; // 0 = both, 1 = host, 2 = client
+    uint8_t target = 0; // 0 = tutti, altrimenti l'ID del giocatore (1 = host)
     std::array<std::string, 4> text;
     std::array<int32_t, 6> values = {};
 };
@@ -73,6 +83,7 @@ struct LoadScreenInfo {
 std::vector<uint8_t> EncodeLoadScreen(const LoadScreenInfo& info);
 bool DecodeLoadScreen(const uint8_t* data, size_t size, LoadScreenInfo& info);
 struct PlayerState {
+    uint8_t id = 0; // ID di rete del giocatore, 1..MaxPlayers
     int32_t x = 0, y = 0, z = 0; // feet position, millimetres
     int16_t yaw = 0, pitch = 0;
     uint16_t health = 10000, sanity = 10000, oil = 10000;
@@ -96,8 +107,24 @@ struct PlayerState {
 };
 struct Snapshot {
     uint32_t epoch = 0, sequence = 0, acknowledgedInput = 0;
-    PlayerState players[2]; // stable network IDs 1 (host), 2 (client)
+    // players[0] è l'host, players[1] il destinatario (acknowledgedInput si
+    // riferisce ai suoi comandi), players[2..playerCount-1] gli altri ospiti.
+    uint8_t playerCount = 2;
+    PlayerState players[MaxPlayers];
+    Snapshot() { for(size_t i = 0; i < MaxPlayers; ++i) players[i].id = uint8_t(i + 1); }
+    // L'indice del giocatore con questo ID, o -1.
+    int IndexOf(uint8_t id) const { for(int i = 0; i < int(playerCount); ++i) if(players[i].id == id) return i; return -1; }
 };
+// Roster della lobby (protocollo 20): l'host lo manda a ogni ospite quando
+// cambia e ogni secondo (ping). phase: 0 lobby, 1 caricamento, 2 partita.
+// Statistiche del collegamento con il peer (sovrimpressione di rete).
+struct PeerStats { uint32_t rtt = 0, rttVariance = 0; float loss = 0; };
+struct LobbyPlayer { uint8_t id = 0; bool ready = false, connected = false; uint16_t ping = 0; std::string name; };
+struct LobbyState { uint8_t phase = 0, capacity = 2; std::vector<LobbyPlayer> players; };
+std::vector<uint8_t> EncodeLobby(const LobbyState& lobby);
+bool DecodeLobby(const uint8_t* data, size_t size, LobbyState& lobby);
+// Nickname: 1..24 byte ASCII stampabili, senza spazi agli estremi.
+bool ValidName(const std::string& name);
 struct MapState { uint32_t epoch = 0; uint64_t fingerprint = 0; std::string file; };
 enum class PlayerAction : uint8_t { Interact = 1, Lantern = 2, Attack = 3, UseInventory = 4, CombineInventory = 5, Ignite = 6, Jump = 7, Scroll = 8 }; // Scroll: pressed = su
 // inputSequence: il comando di movimento del client nel cui tick l'azione è
@@ -161,10 +188,35 @@ public:
     Session(const Session&) = delete;
     Session& operator=(const Session&) = delete;
     bool StartHost(uint16_t port, bool resume = false);
+    // Host con più ospiti: la Session usa il socket di un HostTransport, che
+    // le passa gli eventi del suo peer con HandleEvent (vedi HostTransport.h).
+    bool AttachHost(_ENetHost* host, uint16_t port, bool resume = false);
+    bool HostAttached() const { return host_ && !ownsHost_ && role_ == Role::Host; }
+    bool OwnsPeer(const _ENetPeer* peer) const { return peer && peer == peer_; }
+    uint64_t ExpectedIdentity() const { return expectedIdentity_; }
+    void ForgetIdentity() { expectedIdentity_ = 0; checkpointAck_ = 0; }
+    void HandleEvent(const _ENetEvent& event);
+    // ID di rete: sull'host quello che il Welcome assegna a questo ospite
+    // (impostabile prima di StartHost), sul client il proprio.
+    uint8_t GuestPlayerId() const { return guestId_; }
+    bool SetGuestPlayerId(uint8_t id) { if(role_ != Role::Offline || id <= HostPlayerId || id > MaxPlayers) return false; guestId_ = id; return true; }
+    // Nickname locale (mandato con Peer) e quello del compagno.
+    void SetLocalName(const std::string& name);
+    const std::string& LocalName() const { return localName_; }
+    const std::string& RemoteName() const { return remoteName_; }
+    bool SendLobby(const LobbyState& lobby);
+    bool ReadLobby(LobbyState& lobby) const { if(!ready_ || !hasLobby_) return false; lobby = lobby_; return true; }
     bool StartClient(const std::string& address, uint16_t port, bool resume = false);
     void Stop();
+    // Chiude per un errore: con un socket proprio come Stop; con quello di un
+    // HostTransport stacca solo il peer (il posto resta, l'ospite può rientrare).
+    void Close() { if(host_ && !ownsHost_) RecoverConnection("session error"); else Stop(); }
     void CloseVoluntarily();
     bool PartnerLeftVoluntarily() const { return partnerLeftVoluntarily_; }
+    // Client: l'host ci ha tolto dalla lobby. Host: toglie l'ospite di questa
+    // sessione e ne dimentica l'identità (il posto torna libero).
+    bool Kicked() const { return kicked_; }
+    void Kick();
     // Fault injection used only by the opt-in QA driver. Retain session identity.
     void SuspendTransportForTest();
     void Poll(); // non-blocking; caller owns scheduling
@@ -222,6 +274,7 @@ public:
     bool Connected() const { return ready_; }
     Role GetRole() const { return role_; }
     uint32_t Ping() const;
+    PeerStats Stats() const;
     // A map load is in progress on either side (host notice until world applied).
     bool Loading() const { return ready_ && loading_; }
     // Milliseconds since the last application packet from the peer; 0 offline.
@@ -241,6 +294,7 @@ public:
     bool SetLocalIdentity(uint64_t identity) { if(role_ != Role::Offline || !identity) return false; identity_ = identity; return true; }
 private:
     bool Initialize();
+    void Maintain(uint32_t now);
     bool Send(const std::vector<uint8_t>& bytes, uint8_t channel, bool reliable, bool bulk = false);
     bool BulkReady(size_t bytes) const;
     void Receive(const uint8_t* data, size_t size, uint8_t channel);
@@ -252,6 +306,11 @@ private:
     _ENetHost* host_ = nullptr;
     _ENetPeer* peer_ = nullptr;
     Role role_ = Role::Offline;
+    bool ownsHost_ = true; // false: socket di un HostTransport
+    uint8_t guestId_ = 2;
+    std::string localName_, remoteName_;
+    LobbyState lobby_;
+    bool hasLobby_ = false;
     bool initialized_ = false, ready_ = false, hasInput_ = false;
     uint32_t started_ = 0, lastInput_ = 0;
     uint32_t lastPoll_ = 0, lastPacket_ = 0;
@@ -287,7 +346,7 @@ private:
     uint64_t identity_ = 0, expectedIdentity_ = 0;
     uint32_t generation_ = 0;
     bool fatal_ = false, localReady_ = true, remoteReady_ = false;
-    bool closing_ = false, partnerLeftVoluntarily_ = false;
+    bool closing_ = false, partnerLeftVoluntarily_ = false, kicked_ = false;
     uint32_t closeStarted_ = 0;
     uint16_t listenPort_ = DefaultPort, remotePort_ = DefaultPort;
     std::string remoteAddress_;

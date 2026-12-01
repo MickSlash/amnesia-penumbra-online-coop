@@ -11,7 +11,7 @@ file(GLOB serial_source RELATIVE ${CMAKE_CURRENT_SOURCE_DIR}
     ../serial_gen/SerialGenAlgo.cpp
 )
 list(REMOVE_ITEM all_sources ${serial_source})
-list(APPEND all_sources network/NetSession.cpp network/NetSession.h)
+list(APPEND all_sources network/NetSession.cpp network/NetSession.h network/HostTransport.cpp network/HostTransport.h)
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../../third_party/enet ${CMAKE_CURRENT_BINARY_DIR}/enet)
 include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../../../third_party/enet/include)
 if(WIN32)
