@@ -143,6 +143,24 @@ client non ha un messaggio per avviare: solo l'host può farlo.
   client. Restano le collisioni con mondo, porte, oggetti e nemici.
 - **Inventario**: condiviso e autorevole sull'host come nella 0.6.3.
 
+## Salvataggi e ripresa
+
+- Il salvataggio della 0.6.3 contiene P1 e P2; la 0.7.0 aggiunge
+  `mvExtraPlayers`: per ogni ospite oltre il primo l'ID, l'identità del PC e
+  lo stato del giocatore (posizione, salute, sanità, olio, acciarini, lanterna,
+  accovacciamento, terrore). I salvataggi della 0.6.3 non lo hanno e si
+  caricano come prima. Lo stato momentaneo (un'azione in corso) non viene
+  salvato per questi giocatori: `cLuxPlayer_SaveData` lo possiede e le copie
+  del contenitore lo libererebbero due volte.
+- Al caricamento lo stato torna al giocatore con la stessa identità o, se
+  non c'è, a quello con lo stesso ID; chi non è ancora rientrato lo riceve
+  quando entra nel mondo e lo conserva nei salvataggi successivi.
+- In partita il posto di un ospite scollegato resta suo (stessa identità,
+  stesso ID, stesso `cLuxPlayer`). Con 3-4 giocatori, dopo 45 s è assente:
+  la campagna continua per gli altri e, se non ci sono posti liberi, un PC con
+  un'identità nuova può prendere quel posto ereditandone il giocatore.
+- Con due giocatori la pausa e il recupero restano quelli della 0.6.3.
+
 ## Limiti e rischi
 
 - **Migrazione dell'host**: solo a due giocatori. Con 3-4 è disattivata (due

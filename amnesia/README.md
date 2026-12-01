@@ -12,6 +12,37 @@ criteria. This preparation does not change the playable Windows mod.
 
 ## Online co-op: experimental Windows x64 build
 
+### 0.7.0 release candidate: 2 to 4 players (protocol 20)
+
+Not published yet. Every PC needs 0.7.0; 0.6.x builds are refused.
+
+- **Lobby** in the Co-op online menu: nickname, 2/3/4 players, four slots
+  with role, nickname, Ready and ping in each player's colour. The host can
+  remove a player and starts a new campaign or continues the save once
+  everyone present is ready; slots do not have to be full. One UDP port
+  (27020) for every guest.
+- **Identification**: muted colours per player (host beige/gold, 2 blue,
+  3 green, 4 burgundy) on the avatars; nicknames above partners only when
+  they are in sight (`Online/Nameplates`: 0 hidden, 1 always in sight,
+  2 only when you look at a nearby partner - default, 3 within 8 m).
+  F6 companion list, F7 network statistics, F9 bug marker with a screenshot.
+- **Gameplay**: the host simulates every player once per tick; enemies,
+  damage, areas, triggers that close behind the player, shared death and
+  respawn, saves and level changes handle all players. A guest away for more
+  than 45 s no longer pauses the others and gets their player back on
+  return. Host migration stays two-player only.
+- **Steam invites** for up to 3 friends (lobby sized to the chosen player
+  count); tested with the simulated Steam transport only. Friends accept with
+  AmnesiaCoop open, or set Amnesia's Steam launch options to
+  `"C:\path\AmnesiaCoop.exe" %command%`.
+
+Architecture: [four_player_architecture.md](docs/four_player_architecture.md);
+tests and limits: [qa_2026-12-01_quattro_giocatori.md](docs/qa_2026-12-01_quattro_giocatori.md).
+Automated tests run 2, 3 and 4 real game instances on one PC; a game with
+four people, real Steam invites and two physical PCs are still to be done.
+
+### Earlier releases
+
 Two players with an authoritative host, shared inventory/campaign, world and
 player replication, host saves, shared death/checkpoints, synchronized audio,
 particles and script presentation. Current protocol: **16**. Includes complete
