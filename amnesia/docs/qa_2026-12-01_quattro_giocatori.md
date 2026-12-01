@@ -30,13 +30,18 @@ inviti Steam finti e rientro).
 | Build | PASS | FAIL |
 | --- | --- | --- |
 | 0.6.3 (prima delle modifiche) | 25 | 3: `enemy`, `effects`, `host_player`* |
-| 0.7.0 RC | 26 | 2: `enemy`, `effects` |
+| 0.7.0 RC, prima tappa | 26 | 2: `enemy`, `effects` |
+| 0.7.0 RC, build finale | 25 | 3: `enemy`, `effects`, `movement_stop`** |
 
 \* `host_player` nella baseline ha usato il client di test già ricompilato con il
 protocollo 20 contro il gioco della 0.6.3: non è un difetto della 0.6.3. Con la
 0.7.0 passa. `enemy` (il Grunt si muove ma non colpisce entro i 60 s) ed
 `effects` (manca la pietra emotiva attesa dalla prova) falliscono uguali
 prima e dopo: difetti preesistenti delle prove, non regressioni.
+
+\*\* `movement_stop` è fallita una volta leggendo la telemetria di prova a
+metà ("Missing live position telemetry" dopo 10 s); ripetuta tre volte da
+sola: 3 PASS su 3.
 
 ### Fluidità a due giocatori (prova `prediction`, rete locale)
 
@@ -68,6 +73,8 @@ esecuzione per parte).
 | Rientro a 3 (`-Rejoin`) | PASS: il client del giocatore 2 si chiude di colpo; dopo 45 s l'host lo segna assente e la campagna continua (il giocatore 3 continua a muoversi); riavviato dallo stesso PC riprende il posto 2 e la partita in corso |
 | Nickname e colori (`-Nameplates 1` e `2`) | PASS: nickname disegnati con il nome e il colore giusti (host beige/oro, 2 blu, 3 verde) sia in modalità "sempre se in vista" sia in quella predefinita "guardando il compagno"; screenshot controllati a occhio: nome sopra lo stickman del colore del giocatore |
 | Segnale di bug F9 | PASS: una riga `[NET/BUGMARK]` e uno screenshot per istanza |
+| Elenco dei compagni (F6) e statistiche (F7) | PASS: screenshot controllato a occhio (nomi, ruoli, vivo, ping, FPS, RTT) |
+| Lobby a 1280x720 e 1920x1080 | Screenshot controllati a occhio: finestra nativa, posti colorati, Rimuovi, nessun testo sovrapposto. Trovato e corretto: il campo Nickname vuoto e Giocatori fermo a 2 (il menu nasce prima che la rete legga i valori salvati) |
 | `NetworkTests` (protocollo) | 23 PASS, compresa una prova UDP reale con tre posti e due aperti: ID 2 e 3, terzo rifiutato, input isolati per ospite, roster, rientro con lo stesso ID |
 
 Le prove guidano i giocatori con comandi di prova (movimento, mira, clic), non
@@ -118,11 +125,11 @@ di un ospite o a un caricamento).
 | Sessioni a 2 giocatori come nella 0.6.3 | VERIFIED WITH 2 REAL CLIENTS (suite di 28 prove) |
 | Sessioni a 3 giocatori | VERIFIED WITH 3 REAL CLIENTS |
 | Sessioni a 4 giocatori | VERIFIED WITH 4 REAL CLIENTS |
-| Lobby: nickname, capienza, pronto, ping, rimozione, avvio solo host | VERIFIED WITH 4 REAL CLIENTS (automatica); grafica a 1280x720, 1920x1080, 3440x1440 non controllata a occhio |
+| Lobby: nickname, capienza, pronto, ping, rimozione, avvio solo host | VERIFIED WITH 4 REAL CLIENTS; grafica controllata a 1280x720 e 1920x1080 (non a 3440x1440, non in italiano) |
 | Corpi e stati indipendenti, avatar visibili a tutti | VERIFIED WITH 4 REAL CLIENTS |
 | Colori e nickname sopra i compagni | VERIFIED WITH 4 REAL CLIENTS (log e screenshot); non controllato a 1280x720 e oltre |
 | F9 segnale di bug | VERIFIED WITH 3 REAL CLIENTS |
-| F6 elenco dei compagni, F7 statistiche di rete | IMPLEMENTED / UNVERIFIED |
+| F6 elenco dei compagni, F7 statistiche di rete | VERIFIED WITH 4 REAL CLIENTS (screenshot) |
 | Interazioni (raccolta) per ogni ospite | VERIFIED WITH 4 REAL CLIENTS; porte, leve, ruote, cassetti a 3-4: AUTOMATED TEST ONLY a 2 giocatori |
 | Nemici che considerano tutti | VERIFIED WITH 4 REAL CLIENTS (sonda di scelta del bersaglio) |
 | Trigger di gruppo (`PastFirstGate`) | IMPLEMENTED / UNVERIFIED a 3-4 (la prova del cancello è a 2) |
@@ -140,6 +147,9 @@ di un ospite o a un caricamento).
 | Campagna completa giocata da 4 persone | non fatta |
 
 ## Limiti noti
+
+- Nella lobby a 1920x1080 compare un rettangolo grigio a destra, fuori dalla
+  finestra: non attribuito (probabilmente il menu principale dietro).
 
 - I nickname compaiono solo dopo il primo messaggio `Peer` (un istante dopo
   il collegamento).

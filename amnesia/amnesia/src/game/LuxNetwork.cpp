@@ -717,6 +717,8 @@ void cLuxNetwork::UpdateIdentityKeys() {
     if(mSession->GetRole() == online::Role::Offline || !gpBase->mpMapHandler->GetCurrentMap()) return;
     auto* keyboard = gpBase->mpEngine->GetInput()->GetKeyboard();
     mRosterKeyDown = keyboard->KeyIsDown(eKey(mRosterKey));
+    // Prove: elenco dei compagni e statistiche sempre aperti (screenshot).
+    if(mSmokeSeconds && TestFlag("AMNESIA_NET_TEST_PANELS")) { mRosterKeyDown = true; mOverlayOn = true; }
     const bool overlay = keyboard->KeyIsDown(eKey(mOverlayKey));
     if(overlay && !mOverlayKeyDown) { mOverlayOn = !mOverlayOn; NetLog(std::string("[NET/DIAG] Network overlay ") + (mOverlayOn ? "on" : "off")); }
     mOverlayKeyDown = overlay;
@@ -818,6 +820,8 @@ void cLuxNetwork::DrawCompanions() {
     gpBase->mpGameHudSet->DrawFont(gpBase->mpDefaultFont, cVector3f(30, y, 26), cVector2f(16, 16), cColor(0.85f, 0.85f),
         eFontAlign_Left, eGuiMaterial_FontNormal, it ? _W("Compagni") : _W("Companions"));
     for(const auto& entry : Roster()) {
+        // Un posto mai occupato non è un compagno.
+        if(!entry.connected && entry.name.empty()) continue;
         y += 22;
         std::string line = entry.name.empty() ? "Player " + std::to_string(entry.id) : entry.name;
         line += entry.id == online::HostPlayerId ? (it ? " - host" : " - host") : (it ? " - giocatore " : " - player ") + std::to_string(entry.id);
