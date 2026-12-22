@@ -133,9 +133,9 @@ non modifica le preferenze grafiche della partita singola.
 
 Tra PC diversi usare l'IPv4 LAN o del tunnel VPN; `127.0.0.1` serve solo per due istanze sullo stesso PC. Non selezionare la modalità co-op locale/split-screen. Si gioca con tastiera e mouse, con i controlli configurati nel gioco, nella propria visuale. Il menu online usa il mouse; la navigazione completa con gamepad non è stata verificata. **Chiudi sessione** termina volontariamente la rete e disattiva il recupero automatico.
 
-Non occorrono PowerShell né Visual Studio per giocare. Lo script in `tools` rimane un'alternativa per sviluppo. Il launcher non sostituisce l'eseguibile Steam e non modifica i dati del gioco: scrive configurazioni separate in AppData. `manifest.json` contiene gli hash; `source.zip` i sorgenti e le licenze. Il pacchetto contiene OpenAL x64 e il relativo backend quando presente.
+Non occorrono PowerShell né Visual Studio per giocare. Lo script in `tools` rimane un'alternativa per sviluppo. Il launcher non sostituisce l'eseguibile Steam e non modifica i dati del gioco: scrive configurazioni separate in AppData. `manifest.json` contiene gli hash; `source.zip` i sorgenti e le licenze. Il pacchetto contiene in `bin` OpenAL Soft x64 e il runtime Visual C++ x64: non serve installare altro.
 
-Se manca `MSVCP140.dll`, `VCRUNTIME140.dll` o `VCRUNTIME140_1.dll`, installare il [Microsoft Visual C++ Redistributable x64](https://aka.ms/vc14/vc_redist.x64.exe). Serve un driver grafico compatibile con OpenGL.
+**Errore 0xc000007b** (0.7.0 e precedenti): manca OpenAL a 64 bit e Windows carica quello a 32 bit della cartella del gioco. Passare alla 0.7.1 o successiva. Non copiare in `bin` le DLL del gioco originale: il launcher controlla e segnala il file sbagliato. Serve un driver grafico compatibile con OpenGL.
 
 ## Riconoscimento su Steam
 

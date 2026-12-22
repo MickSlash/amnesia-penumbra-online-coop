@@ -1,0 +1,3 @@
+# Il .gitignore del repository esclude le cartelle x64/: qui serve.
+!x64/
+!x64/OpenAL32.dll

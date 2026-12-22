@@ -106,7 +106,8 @@ and WAN partitions need more testing.
 Tested with Visual Studio 2026 Community, MSVC v145, Windows SDK 10.0.26100.0.
 Retain the extracted upstream HPL2 dependencies described below. ENet 1.3.18
 is built from the included MIT source, with small Windows changes to its UDP
-service (at most 64 buffers) and packet diagnostics. An x64 OpenAL runtime is required.
+service (at most 64 buffers) and packet diagnostics. OpenAL Soft x64 is in
+`third_party/openal-soft`; copy `x64/OpenAL32.dll` beside a locally built `Lux.exe`.
 
 ```powershell
 msbuild amnesia/src/game/Lux.vcxproj /m /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=v145
@@ -121,8 +122,8 @@ msbuild tests/network/NetworkTests.vcxproj /m /p:Configuration=Release /p:Platfo
 
 After changing compilers, rebuild dependencies once with `/t:Rebuild` to avoid
 incompatible LTO objects. Package output includes the graphical launcher, Lux,
-x64 OpenAL, Italian instructions, hash manifest and corresponding tracked source.
-Do not commit binaries or game assets. The older `tools/StartOnlineCoop.ps1` and
+x64 OpenAL Soft and Visual C++ runtime, Italian instructions, hash manifest and corresponding tracked source.
+Do not commit build output or game assets. The older `tools/StartOnlineCoop.ps1` and
 `net_host`, `net_join`, `net_disconnect`, `net_status`, `net_ping` remain developer
 alternatives. Startup accepts `AMNESIA_NET_ROLE`, `AMNESIA_NET_PORT`,
 `AMNESIA_NET_ADDRESS`; the graphical launcher clears all test/network variables.

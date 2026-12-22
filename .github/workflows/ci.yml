@@ -59,6 +59,9 @@ jobs:
       - name: Build launcher
         run: ./tools/BuildLauncher.ps1
 
+      - name: Launcher runtime check tests
+        run: ./tests/RunRuntimeCheckTest.ps1
+
       - name: Stage package layout
         # Same layout as tools/PackageOnlineCoop.ps1: the launcher looks for bin/Lux.exe.
         run: |
@@ -71,6 +74,10 @@ jobs:
           Copy-Item ../README.md "$out/README.md"
           Copy-Item docs/online_installazione_it.md "$out/LEGGIMI.md"
           Copy-Item LICENSE "$out/"
+          # x64 OpenAL and Visual C++ runtime beside the exe, plus a load test:
+          # without them Windows picks the game's 32-bit OpenAL32.dll and fails
+          # with error 0xc000007b.
+          ./tools/CopyRuntime.ps1 -Package $out
 
       - uses: actions/upload-artifact@v4
         with:
@@ -162,7 +169,7 @@ jobs:
           Built by GitHub Actions from the tagged source. **Draft**: check it in game before publishing.
 
           - Native tests with the original game data do not run in CI; run them locally (see `amnesia/tests/network` and `penumbra/TESTS.md`).
-          - Amnesia: OpenAL is not bundled. If the game has no sound or reports a missing `OpenAL32.dll`, install the free OpenAL Windows installer from https://www.openal.org/downloads/.
+          - Amnesia: the 64-bit OpenAL (OpenAL Soft, LGPL) and Visual C++ runtimes are included in `bin`; nothing else to install.
           - No original game files are included: both players need a legitimate copy of the game.
           EOF
           gh release create "$GITHUB_REF_NAME" artifacts/*.zip artifacts/SHA256SUMS.txt \

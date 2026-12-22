@@ -5,8 +5,6 @@ $repo = (Resolve-Path -LiteralPath "$PSScriptRoot/..").Path
 $exe = (Resolve-Path -LiteralPath $Executable).Path
 & "$PSScriptRoot/BuildLauncher.ps1"
 if ($LASTEXITCODE -ne 0) { throw 'Could not build the graphical launcher.' }
-$runtime = Join-Path (Split-Path -Parent $exe) 'OpenAL32.dll'
-if (!(Test-Path -LiteralPath $runtime)) { throw 'Place the installed x64 OpenAL32.dll beside Lux.exe before packaging.' }
 # Use a fresh directory; never overwrite an older package or include game data.
 $destination = Join-Path $repo ('build/packages/AmnesiaOnlineCoop_' + [DateTime]::UtcNow.ToString('yyyyMMdd_HHmmss') + '_' + [Guid]::NewGuid().ToString('N').Substring(0,6))
 New-Item -ItemType Directory -Path "$destination/bin", "$destination/tools" -Force | Out-Null
@@ -18,18 +16,8 @@ if (Test-Path -LiteralPath $symbols) {
 }
 Copy-Item -LiteralPath "$repo/build/AmnesiaCoop.exe" -Destination "$destination/AmnesiaCoop.exe"
 Copy-Item -LiteralPath "$repo/build/assets" -Destination "$destination/assets" -Recurse
-Copy-Item -LiteralPath $runtime -Destination "$destination/bin/OpenAL32.dll"
-# The Creative router needs its software backend; OpenAL Soft needs no backend
-# DLL. Prefer a sidecar, otherwise copy the installed x64 Windows backend.
-$backend = Join-Path (Split-Path -Parent $exe) 'wrap_oal.dll'
-if (!(Test-Path -LiteralPath $backend)) { $backend = Join-Path $env:WINDIR 'System32/wrap_oal.dll' }
-if (Test-Path -LiteralPath $backend) {
-    $backendBytes = [IO.File]::ReadAllBytes($backend)
-    $backendOffset = if ($backendBytes.Length -gt 64) { [BitConverter]::ToInt32($backendBytes,60) } else { -1 }
-    if ($backendOffset -ge 0 -and $backendOffset + 6 -le $backendBytes.Length -and [BitConverter]::ToUInt16($backendBytes,$backendOffset+4) -eq 0x8664) {
-        Copy-Item -LiteralPath $backend -Destination "$destination/bin/wrap_oal.dll"
-    }
-}
+# OpenAL Soft, runtime Visual C++ x64, licenze di terzi e prova di caricamento.
+& "$PSScriptRoot/CopyRuntime.ps1" -Package $destination
 Copy-Item -LiteralPath "$PSScriptRoot/StartOnlineCoop.ps1" -Destination "$destination/tools/StartOnlineCoop.ps1"
 # Latency diagnosis for players (VPN path vs internet line); see the script header.
 Copy-Item -LiteralPath "$PSScriptRoot/NetworkProbe.ps1" -Destination "$destination/tools/NetworkProbe.ps1"
@@ -37,8 +25,9 @@ Copy-Item -LiteralPath "$repo/../README.md" -Destination "$destination/README.md
 Copy-Item -LiteralPath "$repo/docs/online_installazione_it.md" -Destination "$destination/LEGGIMI.md"
 Copy-Item -LiteralPath "$repo/LICENSE" -Destination "$destination/LICENSE"
 $commit = (& git -c "safe.directory=$($repo.Replace('\','/'))" -C $repo rev-parse HEAD).Trim()
+$protocol = [int][regex]::Match((Get-Content -Raw -LiteralPath "$repo/amnesia/src/game/network/NetSession.h"), 'ProtocolVersion\s*=\s*(\d+)').Groups[1].Value
 $manifest = [ordered]@{
-    protocol = 18
+    protocol = $protocol
     sourceCommit = $commit
     sourceRepository = 'https://github.com/TheBorn/Amnesia-The-Dark-Descent---Local-Co-op-Mod'
     builtExecutableSha256 = (Get-FileHash -LiteralPath "$destination/bin/Lux.exe" -Algorithm SHA256).Hash
@@ -46,7 +35,6 @@ $manifest = [ordered]@{
     launcherSha256 = (Get-FileHash -LiteralPath "$destination/AmnesiaCoop.exe" -Algorithm SHA256).Hash
     steamIntegration = 'Optional App ID 57300 presence; original installed steam_api64.dll and active Steam license required; no Steam runtime redistributed.'
     openALSha256 = (Get-FileHash -LiteralPath "$destination/bin/OpenAL32.dll" -Algorithm SHA256).Hash
-    openALBackendSha256 = $(if (Test-Path -LiteralPath "$destination/bin/wrap_oal.dll") { (Get-FileHash -LiteralPath "$destination/bin/wrap_oal.dll" -Algorithm SHA256).Hash } else { $null })
     scope = 'Experimental Windows x64; no game assets; see LEGGIMI.md for tested scope and installation.'
 }
 $manifest | ConvertTo-Json | Set-Content -LiteralPath "$destination/manifest.json" -Encoding utf8

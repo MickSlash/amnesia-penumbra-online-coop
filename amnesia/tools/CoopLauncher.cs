@@ -106,6 +106,47 @@ sealed class LauncherSplash : Form {
     }
 }
 
+// Librerie x64 richieste da Lux.exe. Il gioco parte con la cartella originale
+// come cartella di lavoro, dove c'è un OpenAL32.dll a 32 bit: senza quello x64
+// in bin\ o in System32 Windows prova quello e risponde solo "0xc000007b".
+// Meglio dirlo prima, con il nome del file che manca.
+public static class GameRuntime {
+    static readonly string[] Needed = { "OpenAL32.dll", "MSVCP140.dll", "VCRUNTIME140.dll", "VCRUNTIME140_1.dll" };
+    public static bool IsX64(string file) {
+        try {
+            using(var reader = new BinaryReader(File.OpenRead(file))) {
+                if(reader.BaseStream.Length < 64 || reader.ReadUInt16() != 0x5A4D) return false;
+                reader.BaseStream.Position = 60; int header = reader.ReadInt32();
+                if(header <= 0 || header + 6 > reader.BaseStream.Length) return false;
+                reader.BaseStream.Position = header;
+                return reader.ReadUInt32() == 0x4550 && reader.ReadUInt16() == 0x8664;
+            }
+        } catch(IOException) { return false; }
+        catch(UnauthorizedAccessException) { return false; }
+    }
+    // Il primo file che impedirebbe l'avvio, o null. Un file a 32 bit accanto a
+    // Lux.exe conta come problema anche se in System32 c'è quello giusto:
+    // Windows cerca prima lì.
+    public static string Problem(string bin, string system) {
+        foreach(var name in Needed) {
+            string local = Path.Combine(bin,name);
+            if(File.Exists(local)) { if(!IsX64(local)) return local; }
+            else if(!IsX64(Path.Combine(system,name))) return name;
+        }
+        return null;
+    }
+    public static string Explain(string problem) {
+        return Lang.T("Amnesia co-op cannot start: this 64-bit library is missing or is a 32-bit copy:\r\n\r\n","Amnesia co-op non può partire: questa libreria a 64 bit manca o è una copia a 32 bit:\r\n\r\n") + problem +
+            Lang.T("\r\n\r\nExtract the whole ZIP again into a new folder and do not copy DLLs from the game into \"bin\". If an antivirus removed the file, restore it.",
+                "\r\n\r\nEstrai di nuovo tutto lo ZIP in una cartella nuova e non copiare in \"bin\" le DLL del gioco. Se un antivirus ha tolto il file, ripristinalo.");
+    }
+    // Codici con cui Windows chiude un programma che non riesce a caricare.
+    public static bool LoadFailure(int exitCode) {
+        switch(unchecked((uint)exitCode)) { case 0xC000007B: case 0xC0000135: case 0xC0000139: case 0xC0000142: return true; }
+        return false;
+    }
+}
+
 public sealed class CoopLauncher : Form {
     readonly TextBox folder = new TextBox();
     readonly CheckBox fullscreen = new CheckBox();
@@ -144,9 +185,12 @@ public sealed class CoopLauncher : Form {
             Hide();
             // Lux needs a few seconds before its window exists; keep the art on
             // screen meanwhile. Give up after 30 s: the game keeps loading anyway.
-            using(game) using(var splash = new LauncherSplash(Lang.T("Starting Amnesia...","Avvio di Amnesia..."))) {
-                splash.Show();
-                LauncherSplash.Wait(30000, delegate { game.Refresh(); return game.HasExited || game.MainWindowHandle != IntPtr.Zero; });
+            using(game) {
+                using(var splash = new LauncherSplash(Lang.T("Starting Amnesia...","Avvio di Amnesia..."))) {
+                    splash.Show();
+                    LauncherSplash.Wait(30000, delegate { game.Refresh(); return game.HasExited || game.MainWindowHandle != IntPtr.Zero; });
+                }
+                ReportLoadFailure(game);
             }
             Close();
         }; Controls.Add(launch); AcceptButton = launch;
@@ -212,11 +256,20 @@ public sealed class CoopLauncher : Form {
         Process game;
         try { game = Launch(folder.Text, fullscreen.Checked, true, lobby); }
         catch(Exception error) { MessageBox.Show(error.Message, Lang.T("Launch failed","Avvio non riuscito"), MessageBoxButtons.OK, MessageBoxIcon.Error); return false; }
-        using(game) using(var splash = new LauncherSplash(Lang.T("Joining your friend...","Ingresso nella partita dell'amico..."))) {
-            splash.Show();
-            LauncherSplash.Wait(30000, delegate { game.Refresh(); return game.HasExited || game.MainWindowHandle != IntPtr.Zero; });
+        using(game) {
+            using(var splash = new LauncherSplash(Lang.T("Joining your friend...","Ingresso nella partita dell'amico..."))) {
+                splash.Show();
+                LauncherSplash.Wait(30000, delegate { game.Refresh(); return game.HasExited || game.MainWindowHandle != IntPtr.Zero; });
+            }
+            ReportLoadFailure(game);
         }
         return true;
+    }
+    // Windows non è riuscito a caricare Lux.exe nonostante il controllo prima
+    // dell'avvio (per esempio una DLL danneggiata).
+    static void ReportLoadFailure(Process game) {
+        if(!game.HasExited || !GameRuntime.LoadFailure(game.ExitCode)) return;
+        MessageBox.Show(GameRuntime.Explain("0x" + unchecked((uint)game.ExitCode).ToString("X8")), Lang.T("Launch failed","Avvio non riuscito"), MessageBoxButtons.OK, MessageBoxIcon.Error);
     }
     public Process Launch(string path, bool full, bool steam, string connectLobby = null) {
         if(!Valid(path)) throw new IOException(Lang.T("This folder does not contain the Amnesia game data. Select the folder of the original game.","Questa cartella non contiene i dati di Amnesia. Scegli la cartella del gioco originale."));
@@ -232,6 +285,8 @@ public sealed class CoopLauncher : Form {
         string executable = Path.Combine(root,"bin","Lux.exe");
         if(!File.Exists(executable)) executable = Path.GetFullPath(Path.Combine(root,"..","amnesia","src","game","x64","Release","Lux.exe"));
         if(!File.Exists(executable)) throw new FileNotFoundException(Lang.T("Lux.exe is missing: extract the whole ZIP package before launching.","Lux.exe mancante: estrai tutto il pacchetto ZIP prima di avviare."));
+        string problem = GameRuntime.Problem(Path.GetDirectoryName(executable), Environment.SystemDirectory);
+        if(problem != null) throw new IOException(GameRuntime.Explain(problem));
         Directory.CreateDirectory(state); File.WriteAllText(Path.Combine(state,"game-folder.txt"),path,Encoding.UTF8);
         string settings = Path.Combine(state,"settings.cfg"), init = Path.Combine(state,"init.cfg");
         File.WriteAllText(settings,"<Main ShowMenu=\"true\" ShowPreMenu=\"false\" SaveConfig=\"true\" DefaultProfileName=\"online\" UpdateLogActive=\"false\" />\n<Graphics TextureQuality=\"0\" Shadows=\"1\" SSAOActive=\"true\" />\n<Engine LimitFPS=\"true\" />\n<Screen Width=\"" + (full ? "0" : "1280") + "\" Height=\"" + (full ? "0" : "720") + "\" Display=\"0\" FullScreen=\"" + (full ? "true" : "false") + "\" Vsync=\"true\" />\n<Physics PhysicsAccuracy=\"2\" UpdatesPerSec=\"60\" />\n<Online AutoProfile=\"true\" />\n",new UTF8Encoding(false));
