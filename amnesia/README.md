@@ -12,6 +12,13 @@ criteria. This preparation does not change the playable Windows mod.
 
 ## Online co-op: experimental Windows x64 build
 
+### 0.7.1: start error 0xc000007b
+
+The package now includes the 64-bit OpenAL (OpenAL Soft 1.25.2) and Visual C++ runtime, and
+the launcher names a missing or 32-bit library before starting. Without a 64-bit OpenAL in
+Windows, 0.7.0 loaded the 32-bit `OpenAL32.dll` of the original game and failed. Same
+game and protocol as 0.7.0: the two versions can play together.
+
 ### 0.7.0: 2 to 4 players (protocol 20)
 
 Every PC needs 0.7.0; 0.6.x builds are refused.

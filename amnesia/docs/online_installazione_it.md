@@ -1,5 +1,11 @@
 # Installare e giocare ad Amnesia Online Co-op
 
+## Novità della 0.7.1: errore di avvio 0xc000007b
+
+Il pacchetto contiene OpenAL a 64 bit e il runtime Visual C++: sui PC senza OpenAL a
+64 bit la 0.7.0 non partiva (errore 0xc000007b). Il gioco è lo stesso della 0.7.0 e le due
+versioni possono giocare insieme.
+
 ## Novità della 0.7.0 (protocollo 20): da 2 a 4 giocatori
 
 **Tutti i PC devono avere la 0.7.0**: una 0.6.x viene rifiutata al
