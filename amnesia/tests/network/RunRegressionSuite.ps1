@@ -45,6 +45,7 @@ $tests = [ordered]@{
     'fairness'           = 'RunGameSmoke.ps1 -Fairness'
     'input_gap'          = 'RunGameSmoke.ps1 -InputGap'
     'item_path'          = 'RunGameSmoke.ps1 -ItemPath'
+    'break_held'         = 'RunGameSmoke.ps1 -BreakHeld'
     'online_menu'        = 'RunGameSmoke.ps1 -OnlineMenu'
     'transport'          = 'RunTransportTests.ps1'
     'crash_diag'         = 'RunCrashDiagnosticsTest.ps1'

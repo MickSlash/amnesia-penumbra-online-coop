@@ -22,6 +22,8 @@ param(
     [switch]$Lean,
     [switch]$Door,
     [switch]$ItemPath,
+    # Il giocatore 2 tiene un oggetto mentre si rompe (legno della carrucola).
+    [switch]$BreakHeld,
     [ValidatePattern('^[a-zA-Z0-9_-]+\.map$')][string]$StartMap = '02_entrance_hall.map',
     [switch]$Visual,
     [switch]$MapOnly,
@@ -32,6 +34,7 @@ if ($Media) { $Campaign = $true }
 if ($Campaign) { $Replication = $true }
 if ($Enemy) { $MapOnly = $true }
 if ($OnlineMenu) { $MapOnly = $true }
+if ($BreakHeld) { $MapOnly = $true; $StartMap = '06_distillery.map' }
 if ($VisibilityProps -or $Effects -or $Stairs -or $Gate -or $Levers -or $Flashback -or $LevelDoor -or $Spawn -or $Fairness -or $InputGap -or $Lean -or $Door -or $ItemPath) { $MapOnly = $true }
 $gamePath = (Resolve-Path -LiteralPath $GameDirectory).Path
 $exePath = (Resolve-Path -LiteralPath $Executable).Path
@@ -51,7 +54,7 @@ $settingsPath = Join-Path $runPath 'settings.cfg'
 $baseConfig = [IO.File]::ReadAllText((Join-Path $gamePath 'config/main_init.cfg'))
 $profiles = @{}
 $processes = @()
-$environmentNames = @('AMNESIA_NET_ROLE','AMNESIA_NET_PORT','AMNESIA_NET_ADDRESS','AMNESIA_NET_SMOKE_SECONDS','AMNESIA_NET_TEST_MOVEMENT','AMNESIA_NET_TEST_PICKUP','AMNESIA_NET_TEST_CAMPAIGN','AMNESIA_NET_TEST_ENEMY','AMNESIA_NET_TEST_MEDIA','AMNESIA_NET_TEST_DRIVE_FILE','AMNESIA_NET_TEST_RECOVERY','AMNESIA_NET_TEST_PREDICTION','AMNESIA_NET_TEST_SNAPSHOT_BLACKOUT','AMNESIA_NET_TEST_MENU','AMNESIA_NET_TEST_VISIBILITY_PROPS','AMNESIA_NET_TEST_EFFECTS','AMNESIA_NET_TEST_STAIRS','AMNESIA_NET_TEST_GATE','AMNESIA_NET_TEST_FLASHBACK','AMNESIA_NET_TEST_LEVEL_DOOR','AMNESIA_NET_TEST_SPAWN','AMNESIA_NET_TEST_FAIRNESS','AMNESIA_NET_TEST_INPUT_GAP','AMNESIA_NET_TEST_LEAN','AMNESIA_NET_TEST_DOOR','AMNESIA_NET_TEST_ITEM_PATH')
+$environmentNames = @('AMNESIA_NET_ROLE','AMNESIA_NET_PORT','AMNESIA_NET_ADDRESS','AMNESIA_NET_SMOKE_SECONDS','AMNESIA_NET_TEST_MOVEMENT','AMNESIA_NET_TEST_PICKUP','AMNESIA_NET_TEST_CAMPAIGN','AMNESIA_NET_TEST_ENEMY','AMNESIA_NET_TEST_MEDIA','AMNESIA_NET_TEST_DRIVE_FILE','AMNESIA_NET_TEST_RECOVERY','AMNESIA_NET_TEST_PREDICTION','AMNESIA_NET_TEST_SNAPSHOT_BLACKOUT','AMNESIA_NET_TEST_MENU','AMNESIA_NET_TEST_VISIBILITY_PROPS','AMNESIA_NET_TEST_EFFECTS','AMNESIA_NET_TEST_STAIRS','AMNESIA_NET_TEST_GATE','AMNESIA_NET_TEST_FLASHBACK','AMNESIA_NET_TEST_LEVEL_DOOR','AMNESIA_NET_TEST_SPAWN','AMNESIA_NET_TEST_FAIRNESS','AMNESIA_NET_TEST_INPUT_GAP','AMNESIA_NET_TEST_LEAN','AMNESIA_NET_TEST_DOOR','AMNESIA_NET_TEST_ITEM_PATH','AMNESIA_NET_TEST_BREAK_HELD')
 $savedEnvironment = @{}
 foreach ($name in $environmentNames) { $savedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name) }
 try {
@@ -85,6 +88,7 @@ try {
         [Environment]::SetEnvironmentVariable('AMNESIA_NET_TEST_LEAN', $(if ($Lean -and $role -eq 'client') { '1' } else { $null }))
         [Environment]::SetEnvironmentVariable('AMNESIA_NET_TEST_DOOR', $(if ($Door) { '1' } else { $null }))
         [Environment]::SetEnvironmentVariable('AMNESIA_NET_TEST_ITEM_PATH', $(if ($ItemPath) { '1' } else { $null }))
+        [Environment]::SetEnvironmentVariable('AMNESIA_NET_TEST_BREAK_HELD', $(if ($BreakHeld -and $role -eq 'host') { '1' } else { $null }))
         [Environment]::SetEnvironmentVariable('AMNESIA_NET_TEST_DRIVE_FILE', $null)
         [Environment]::SetEnvironmentVariable('AMNESIA_NET_PORT', [string]$(if ($role -eq 'client' -and $ClientPort -gt 0) { $ClientPort } else { $Port }))
         [Environment]::SetEnvironmentVariable('AMNESIA_NET_ADDRESS', '127.0.0.1')
@@ -99,6 +103,18 @@ try {
         [Environment]::SetEnvironmentVariable('AMNESIA_NET_TEST_PREDICTION', $(if ($Prediction -and $role -eq 'client') { '1' } else { $null }))
         $style = if ($Visual) { 'Normal' } else { 'Hidden' }
         $processes += Start-Process -FilePath $exePath -WorkingDirectory $gamePath -ArgumentList $initPath -WindowStyle $style -PassThru
+        if ($BreakHeld -and $role -eq 'host') {
+            # La mappa è grande: il client parte quando l'host è in ascolto.
+            $listenBy = [DateTime]::UtcNow.AddSeconds(45); $listening = $false
+            while (!$listening -and [DateTime]::UtcNow -lt $listenBy -and !$processes[0].HasExited) {
+                Start-Sleep -Milliseconds 250
+                if (Test-Path -LiteralPath $profiles['host']) {
+                    $stream = [IO.FileStream]::new($profiles['host'], 'Open', 'Read', 'ReadWrite')
+                    $reader = [IO.StreamReader]::new($stream); $listening = $reader.ReadToEnd().Contains('Listening on'); $reader.Dispose()
+                }
+            }
+            if (!$listening) { throw 'The host never listened' }
+        }
     }
     $deadline = [DateTime]::UtcNow.AddSeconds($(if ($Campaign -or $MapOnly) { 90 } else { 50 }))
     while (@($processes | Where-Object { !$_.HasExited }).Count -gt 0 -and [DateTime]::UtcNow -lt $deadline) {
@@ -124,6 +140,10 @@ try {
             if(!$log.Contains($marker) -or $log.Contains('FAILED stairs')) {throw "Missing $role stairs regression proof"}
             if($role -eq 'host' -and !$log.Contains('PASS missing footstep data safely initialized')) {throw 'Missing sound failure safety proof'}
             Write-Output "PASS: $role native staircase ascent, descent and clean exit"
+        }
+        if($BreakHeld -and $role -eq 'host') {
+            if(!$log.Contains('PASS held break') -or $log.Contains('FAILED held break')) {throw 'The guest was not released from the destroyed prop'}
+            Write-Output 'PASS: a prop broken while the guest holds it releases the guest'
         }
         if($Lean -and $role -eq 'client') {
             if(!$log.Contains('PASS client lean reached the camera')) {throw 'Client lean did not reach the camera'}

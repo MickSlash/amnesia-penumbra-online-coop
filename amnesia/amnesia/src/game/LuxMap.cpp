@@ -1324,7 +1324,21 @@ void cLuxMap::UpdateToBeDesotroyedEntities(bool abUseCallbacks)
 
 		if(abUseCallbacks)
 		{
-			gpBase->mpPlayer->GetCurrentStateData()->OnDestroyEntity(pEntity);
+			//Coop: chiunque può tenere in mano o avere a fuoco l'oggetto che
+			//sparisce. Avvisando solo il primo giocatore, il compagno continuava a
+			//usare un corpo già cancellato (crash dell'host: carrucola bloccata
+			//della raffineria, 06_distillery.map).
+			cLuxPlayer *vPlayers[4]; const int lPlayers = CoopPlayers(vPlayers, 4);
+			for(int i=0; i<lPlayers; ++i)
+			{
+				if(vPlayers[i] == NULL) continue;
+				vPlayers[i]->GetCurrentStateData()->OnDestroyEntity(pEntity);
+				if(vPlayers[i]->GetEntityInFocus() == pEntity)
+				{
+					vPlayers[i]->SetEntityInFocus(NULL);
+					vPlayers[i]->SetBodyInFocus(NULL);
+				}
+			}
 			pEntity->BeforeEntityDestruction();
 		}
 		

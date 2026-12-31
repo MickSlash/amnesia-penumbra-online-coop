@@ -502,6 +502,11 @@ private:
     void UpdateItemPathTest(); bool mItemPathTestDone = false; // AMNESIA_NET_TEST_ITEM_PATH
     // AMNESIA_NET_TEST_DOOR: a physical door the host swings open; both log its resting pose.
     void UpdateDoorTest(cLuxMap* map);
+    // AMNESIA_NET_TEST_BREAK_HELD (host): il giocatore 2 trascina il legno della
+    // carrucola (06_distillery.map) mentre lo script lo rompe.
+    void UpdateBreakHeldTest(cLuxMap* map);
+    unsigned mBreakHeldStage = 0;
+    float mBreakHeldAt = 0;
     unsigned mDoorTestStage = 0;
     cVector3f mDoorTestOrigin;
     float mDoorTestYaw = 0, mDoorTestPushAt = 0, mDoorTestDirection = 1;

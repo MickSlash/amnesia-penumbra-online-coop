@@ -333,6 +333,7 @@ void cLuxNetwork::Update(float timeStep) {
     if(mSmokeSeconds && TestFlag("AMNESIA_NET_TEST_FLASHBACK")) UpdateFlashbackTest(gpBase->mpMapHandler->GetCurrentMap());
     if(mSmokeSeconds && TestFlag("AMNESIA_NET_TEST_FAIRNESS")) UpdateFairnessTest(gpBase->mpMapHandler->GetCurrentMap());
     if(mSmokeSeconds && TestFlag("AMNESIA_NET_TEST_DOOR")) UpdateDoorTest(gpBase->mpMapHandler->GetCurrentMap());
+    if(mSmokeSeconds && TestFlag("AMNESIA_NET_TEST_BREAK_HELD")) UpdateBreakHeldTest(gpBase->mpMapHandler->GetCurrentMap());
     if(mSmokeSeconds && TestFlag("AMNESIA_NET_TEST_ITEM_PATH")) UpdateItemPathTest();
     if(mSmokeSeconds && TestFlag("AMNESIA_NET_TEST_PARTY")) UpdatePartyTest(gpBase->mpMapHandler->GetCurrentMap());
     if(mSmokeSeconds && TestFlag("AMNESIA_NET_TEST_SPAWN") && !IsClientReplica() && !mSpawnTestStarted &&
@@ -4268,6 +4269,32 @@ void cLuxNetwork::UpdateItemPathTest() {
 // A real door swung by physics, as scripts open doors with an impulse. It sits
 // outside the map so only its hinge touches it; both roles extend the physics
 // world to it because the client simulates replicated props too.
+void cLuxNetwork::UpdateBreakHeldTest(cLuxMap* map) {
+    if(!map || IsClientReplica() || !mSession->Connected() || !mSession->IsWorldApplied(mEpoch) || mBreakHeldStage == 3) return;
+    const char* name = "wood_blocking_pulley_1";
+    const float elapsed = std::chrono::duration<float>(std::chrono::steady_clock::now() - mSmokeStart).count();
+    cLuxPlayer* players[4]; const int count = CoopPlayers(players, 4);
+    cLuxPlayer* guest = count > 1 ? players[1] : NULL;
+    auto* prop = static_cast<iLuxProp*>(map->GetEntityByName(name, eLuxEntityType_Prop));
+    if(!guest || elapsed < 20) return;
+    if(mBreakHeldStage == 0) {
+        iPhysicsBody* body = prop ? prop->GetMainBody() : NULL;
+        if(!body || !body->GetJointNum()) { NetLog("[NET/TEST] FAILED held break: pulley blocker missing"); mBreakHeldStage = 3; return; }
+        // Come cLuxProp_Object::OnInteract, che agisce sul giocatore corrente.
+        cLuxPlayerStateVars::SetupInteraction(body, body->GetLocalPosition());
+        guest->ChangeState(eLuxPlayerState_InteractSlide);
+        mBreakHeldAt = elapsed; mBreakHeldStage = 1;
+    } else if(mBreakHeldStage == 1 && elapsed - mBreakHeldAt >= 1) {
+        const bool held = guest->GetCurrentState() == eLuxPlayerState_InteractSlide;
+        NetLog(std::string("[NET/TEST] ") + (held && prop ? "Guest holds the pulley blocker; breaking it" : "FAILED held break: guest let go too early"));
+        if(prop) prop->SetHealth(0); // SetPropHealth(asParent, 0) nella mappa
+        mBreakHeldAt = elapsed; mBreakHeldStage = 2;
+    } else if(mBreakHeldStage == 2 && elapsed - mBreakHeldAt >= 3) {
+        const bool freed = guest->GetCurrentState() == eLuxPlayerState_Normal;
+        NetLog(std::string("[NET/TEST] ") + (freed && !prop ? "PASS held break: blocker gone, guest back to normal" : "FAILED held break: guest still holds a destroyed prop"));
+        mBreakHeldStage = 3;
+    }
+}
 void cLuxNetwork::UpdateDoorTest(cLuxMap* map) {
     if(!map || !mSession->Connected() || !mSession->IsWorldApplied(mEpoch) || mDoorTestStage == 5) return;
     iPhysicsWorld* physics = map->GetPhysicsWorld();
