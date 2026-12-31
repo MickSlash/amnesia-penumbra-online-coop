@@ -24,6 +24,7 @@ param(
     [switch]$ItemPath,
     # Il giocatore 2 tiene un oggetto mentre si rompe (legno della carrucola).
     [switch]$BreakHeld,
+    [string]$HeldProp = 'wood_blocking_pulley_1',
     [ValidatePattern('^[a-zA-Z0-9_-]+\.map$')][string]$StartMap = '02_entrance_hall.map',
     [switch]$Visual,
     [switch]$MapOnly,
@@ -36,7 +37,7 @@ if ($Enemy) { $MapOnly = $true }
 if ($OnlineMenu) { $MapOnly = $true }
 # Le prove che usano un nemico o una pietra originali richiedono la mappa che li contiene.
 if (!$PSBoundParameters.ContainsKey('StartMap')) { if ($Enemy) { $StartMap = '03_archives.map' } elseif ($Effects) { $StartMap = '04_wine_cellar_lab.map' } }
-if ($BreakHeld) { $MapOnly = $true; $StartMap = '06_distillery.map' }
+if ($BreakHeld) { $MapOnly = $true; if (!$PSBoundParameters.ContainsKey('StartMap')) { $StartMap = '06_distillery.map' } }
 if ($VisibilityProps -or $Effects -or $Stairs -or $Gate -or $Levers -or $Flashback -or $LevelDoor -or $Spawn -or $Fairness -or $InputGap -or $Lean -or $Door -or $ItemPath) { $MapOnly = $true }
 $gamePath = (Resolve-Path -LiteralPath $GameDirectory).Path
 $exePath = (Resolve-Path -LiteralPath $Executable).Path
@@ -90,7 +91,7 @@ try {
         [Environment]::SetEnvironmentVariable('AMNESIA_NET_TEST_LEAN', $(if ($Lean -and $role -eq 'client') { '1' } else { $null }))
         [Environment]::SetEnvironmentVariable('AMNESIA_NET_TEST_DOOR', $(if ($Door) { '1' } else { $null }))
         [Environment]::SetEnvironmentVariable('AMNESIA_NET_TEST_ITEM_PATH', $(if ($ItemPath) { '1' } else { $null }))
-        [Environment]::SetEnvironmentVariable('AMNESIA_NET_TEST_BREAK_HELD', $(if ($BreakHeld -and $role -eq 'host') { '1' } else { $null }))
+        [Environment]::SetEnvironmentVariable('AMNESIA_NET_TEST_BREAK_HELD', $(if ($BreakHeld -and $role -eq 'host') { $HeldProp } else { $null }))
         [Environment]::SetEnvironmentVariable('AMNESIA_NET_TEST_DRIVE_FILE', $null)
         [Environment]::SetEnvironmentVariable('AMNESIA_NET_PORT', [string]$(if ($role -eq 'client' -and $ClientPort -gt 0) { $ClientPort } else { $Port }))
         [Environment]::SetEnvironmentVariable('AMNESIA_NET_ADDRESS', '127.0.0.1')

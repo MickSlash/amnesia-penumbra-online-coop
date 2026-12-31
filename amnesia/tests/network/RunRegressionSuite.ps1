@@ -46,6 +46,7 @@ $tests = [ordered]@{
     'input_gap'          = 'RunGameSmoke.ps1 -InputGap'
     'item_path'          = 'RunGameSmoke.ps1 -ItemPath'
     'break_held'         = 'RunGameSmoke.ps1 -BreakHeld'
+    'break_held_urn'     = 'RunGameSmoke.ps1 -BreakHeld -HeldProp vase02_ghost_1 -StartMap 03_archives.map'
     'online_menu'        = 'RunGameSmoke.ps1 -OnlineMenu'
     'transport'          = 'RunTransportTests.ps1'
     'crash_diag'         = 'RunCrashDiagnosticsTest.ps1'

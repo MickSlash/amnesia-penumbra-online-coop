@@ -333,7 +333,7 @@ void cLuxNetwork::Update(float timeStep) {
     if(mSmokeSeconds && TestFlag("AMNESIA_NET_TEST_FLASHBACK")) UpdateFlashbackTest(gpBase->mpMapHandler->GetCurrentMap());
     if(mSmokeSeconds && TestFlag("AMNESIA_NET_TEST_FAIRNESS")) UpdateFairnessTest(gpBase->mpMapHandler->GetCurrentMap());
     if(mSmokeSeconds && TestFlag("AMNESIA_NET_TEST_DOOR")) UpdateDoorTest(gpBase->mpMapHandler->GetCurrentMap());
-    if(mSmokeSeconds && TestFlag("AMNESIA_NET_TEST_BREAK_HELD")) UpdateBreakHeldTest(gpBase->mpMapHandler->GetCurrentMap());
+    if(mSmokeSeconds && std::getenv("AMNESIA_NET_TEST_BREAK_HELD")) UpdateBreakHeldTest(gpBase->mpMapHandler->GetCurrentMap());
     if(mSmokeSeconds && TestFlag("AMNESIA_NET_TEST_ITEM_PATH")) UpdateItemPathTest();
     if(mSmokeSeconds && TestFlag("AMNESIA_NET_TEST_PARTY")) UpdatePartyTest(gpBase->mpMapHandler->GetCurrentMap());
     if(mSmokeSeconds && TestFlag("AMNESIA_NET_TEST_SPAWN") && !IsClientReplica() && !mSpawnTestStarted &&
@@ -4271,7 +4271,7 @@ void cLuxNetwork::UpdateItemPathTest() {
 // world to it because the client simulates replicated props too.
 void cLuxNetwork::UpdateBreakHeldTest(cLuxMap* map) {
     if(!map || IsClientReplica() || !mSession->Connected() || !mSession->IsWorldApplied(mEpoch) || mBreakHeldStage == 3) return;
-    const char* name = "wood_blocking_pulley_1";
+    const std::string name = std::getenv("AMNESIA_NET_TEST_BREAK_HELD");
     const float elapsed = std::chrono::duration<float>(std::chrono::steady_clock::now() - mSmokeStart).count();
     cLuxPlayer* players[4]; const int count = CoopPlayers(players, 4);
     cLuxPlayer* guest = count > 1 ? players[1] : NULL;
@@ -4279,19 +4279,24 @@ void cLuxNetwork::UpdateBreakHeldTest(cLuxMap* map) {
     if(!guest || elapsed < 20) return;
     if(mBreakHeldStage == 0) {
         iPhysicsBody* body = prop ? prop->GetMainBody() : NULL;
-        if(!body || !body->GetJointNum()) { NetLog("[NET/TEST] FAILED held break: pulley blocker missing"); mBreakHeldStage = 3; return; }
+        if(!body || prop->GetPropType() != eLuxPropType_Object) { NetLog("[NET/TEST] FAILED held break: missing prop " + name); mBreakHeldStage = 3; return; }
         // Come cLuxProp_Object::OnInteract, che agisce sul giocatore corrente.
+        // Un oggetto in mano segue il giocatore: l'urna esce così dalla sua area ed
+        // è lo script della mappa a romperla.
+        if(!body->GetJointNum()) body->SetPosition(guest->GetCamera()->GetPosition() + guest->GetCamera()->GetForward());
         cLuxPlayerStateVars::SetupInteraction(body, body->GetLocalPosition());
-        guest->ChangeState(eLuxPlayerState_InteractSlide);
+        mBreakHeldState = body->GetJointNum() ? eLuxPlayerState_InteractSlide : eLuxPlayerState_InteractGrab;
+        guest->ChangeState(eLuxPlayerState(mBreakHeldState));
         mBreakHeldAt = elapsed; mBreakHeldStage = 1;
     } else if(mBreakHeldStage == 1 && elapsed - mBreakHeldAt >= 1) {
-        const bool held = guest->GetCurrentState() == eLuxPlayerState_InteractSlide;
-        NetLog(std::string("[NET/TEST] ") + (held && prop ? "Guest holds the pulley blocker; breaking it" : "FAILED held break: guest let go too early"));
+        if(!prop) { NetLog("[NET/TEST] The map script broke " + name + " while the guest held it"); mBreakHeldAt = elapsed; mBreakHeldStage = 2; return; }
+        const bool held = guest->GetCurrentState() == mBreakHeldState;
+        NetLog(std::string("[NET/TEST] ") + (held && prop ? "Guest holds " + name + "; breaking it" : "FAILED held break: guest let go too early"));
         if(prop) prop->SetHealth(0); // SetPropHealth(asParent, 0) nella mappa
         mBreakHeldAt = elapsed; mBreakHeldStage = 2;
     } else if(mBreakHeldStage == 2 && elapsed - mBreakHeldAt >= 3) {
         const bool freed = guest->GetCurrentState() == eLuxPlayerState_Normal;
-        NetLog(std::string("[NET/TEST] ") + (freed && !prop ? "PASS held break: blocker gone, guest back to normal" : "FAILED held break: guest still holds a destroyed prop"));
+        NetLog(std::string("[NET/TEST] ") + (freed && !prop ? "PASS held break: prop gone, guest back to normal" : "FAILED held break: guest still holds a destroyed prop"));
         mBreakHeldStage = 3;
     }
 }
