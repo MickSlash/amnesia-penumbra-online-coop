@@ -34,6 +34,8 @@ if ($Media) { $Campaign = $true }
 if ($Campaign) { $Replication = $true }
 if ($Enemy) { $MapOnly = $true }
 if ($OnlineMenu) { $MapOnly = $true }
+# Le prove che usano un nemico o una pietra originali richiedono la mappa che li contiene.
+if (!$PSBoundParameters.ContainsKey('StartMap')) { if ($Enemy) { $StartMap = '03_archives.map' } elseif ($Effects) { $StartMap = '04_wine_cellar_lab.map' } }
 if ($BreakHeld) { $MapOnly = $true; $StartMap = '06_distillery.map' }
 if ($VisibilityProps -or $Effects -or $Stairs -or $Gate -or $Levers -or $Flashback -or $LevelDoor -or $Spawn -or $Fairness -or $InputGap -or $Lean -or $Door -or $ItemPath) { $MapOnly = $true }
 $gamePath = (Resolve-Path -LiteralPath $GameDirectory).Path
