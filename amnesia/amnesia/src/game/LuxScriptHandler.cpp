@@ -1778,22 +1778,24 @@ static void CoopTeleportPlayer2AfterScriptMove()
 	//runs inside a callback P2 triggered. Move whoever it was NOT. Without
 	//this, a P2-triggered teleport left P1 behind: mover and target were the
 	//same object and TeleportPlayerToOther early-outed.
+	//Online up to 4: everyone else, not only player 2.
 	cLuxPlayer *pMoved = gpBase->mpPlayer;
-	cLuxPlayer *pOther = gpBase->mpPlayer2;
-	if(pMoved == pOther) pOther = cLuxPlayer::CoopGetSwappedOutPlayer();
-	if(pOther == NULL || pOther == pMoved) return;
-
 	iCharacterBody *pP1Body = pMoved->GetCharacterBody();
-	iCharacterBody *pP2Body = pOther->GetCharacterBody();
-	if(pP1Body==NULL || pP2Body==NULL) return;
+	if(pP1Body==NULL) return;
 
 	//Only yank P2 if they actually got left behind. Some scripts call SetPlayerPos
 	//every frame to pin the player during a sequence; without this guard that would
 	//re-snap P2 (and spam the debug message inside TeleportPlayerToOther) on every
 	//single tick, and it would also shove P2 sideways when they were already there.
-	if(cMath::Vector3Dist(pP1Body->GetFeetPosition(), pP2Body->GetFeetPosition()) < 2.0f) return;
+	cLuxPlayer *vPlayers[4]; const int lPlayers = CoopPlayers(vPlayers, 4);
+	for(int i=0; i<lPlayers; ++i)
+	{
+		cLuxPlayer *pOther = vPlayers[i];
+		if(pOther == pMoved || pOther->GetCharacterBody()==NULL) continue;
+		if(cMath::Vector3Dist(pP1Body->GetFeetPosition(), pOther->GetCharacterBody()->GetFeetPosition()) < 2.0f) continue;
 
-	gpBase->mpMapHandler->TeleportPlayerToOther(pOther, pMoved);
+		gpBase->mpMapHandler->TeleportPlayerToOther(pOther, pMoved);
+	}
 }
 
 //-----------------------------------------------------------------------

@@ -506,6 +506,12 @@ private:
     // della mappa mentre lo script lo rompe: il legno della carrucola
     // (06_distillery.map, trascinato) o un'urna (03_archives.map, in mano).
     void UpdateBreakHeldTest(cLuxMap* map);
+    // AMNESIA_NET_TEST_LANDING=<parte>/<parti> (host senza ospiti collegati):
+    // in ogni mappa della campagna e per ogni punto di arrivo mette un ospite
+    // accanto all'host e controlla che sia dalla stessa parte dei muri e che
+    // non cada.
+    void UpdateLandingTest(cLuxMap* map);
+    int mLandingIndex = -1, mLandingBad = 0, mLandingCount = 0;
     unsigned mBreakHeldStage = 0;
     int mBreakHeldState = 0;
     float mBreakHeldAt = 0;

@@ -47,6 +47,7 @@ $tests = [ordered]@{
     'item_path'          = 'RunGameSmoke.ps1 -ItemPath'
     'break_held'         = 'RunGameSmoke.ps1 -BreakHeld'
     'break_held_urn'     = 'RunGameSmoke.ps1 -BreakHeld -HeldProp vase02_ghost_1 -StartMap 03_archives.map'
+    'landing'            = 'RunLandingTest.ps1 -Parts 2'
     'online_menu'        = 'RunGameSmoke.ps1 -OnlineMenu'
     'transport'          = 'RunTransportTests.ps1'
     'crash_diag'         = 'RunCrashDiagnosticsTest.ps1'

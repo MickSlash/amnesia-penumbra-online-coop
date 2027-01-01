@@ -33,6 +33,7 @@
 #include "LuxSavedGameTypes.h"
 #include "LuxSavedGame.h"
 #include "LuxMapHelper.h"
+#include "LuxAreaNodes.h"
 #include "impl/tinyXML/tinyxml.h"
 #include "resources/BinaryBuffer.h"
 #include "../../../HPL2/dependencies/sources/zlib/zlib.h"
@@ -334,6 +335,7 @@ void cLuxNetwork::Update(float timeStep) {
     if(mSmokeSeconds && TestFlag("AMNESIA_NET_TEST_FAIRNESS")) UpdateFairnessTest(gpBase->mpMapHandler->GetCurrentMap());
     if(mSmokeSeconds && TestFlag("AMNESIA_NET_TEST_DOOR")) UpdateDoorTest(gpBase->mpMapHandler->GetCurrentMap());
     if(mSmokeSeconds && std::getenv("AMNESIA_NET_TEST_BREAK_HELD")) UpdateBreakHeldTest(gpBase->mpMapHandler->GetCurrentMap());
+    if(mSmokeSeconds && std::getenv("AMNESIA_NET_TEST_LANDING")) UpdateLandingTest(gpBase->mpMapHandler->GetCurrentMap());
     if(mSmokeSeconds && TestFlag("AMNESIA_NET_TEST_ITEM_PATH")) UpdateItemPathTest();
     if(mSmokeSeconds && TestFlag("AMNESIA_NET_TEST_PARTY")) UpdatePartyTest(gpBase->mpMapHandler->GetCurrentMap());
     if(mSmokeSeconds && TestFlag("AMNESIA_NET_TEST_SPAWN") && !IsClientReplica() && !mSpawnTestStarted &&
@@ -937,6 +939,58 @@ bool cLuxNetwork::PartyEveryoneInWorld(int expected, std::string* detail) {
     if(detail) *detail = "guests_in_world=" + std::to_string(ready) + " farthest_from_host_m=" + std::to_string(farthest);
     return ready == expected - 1;
 }
+static const char* const kCampaignMaps[] = {"00_rainy_hall","01_old_archives","02_entrance_hall","03_archives","04_wine_cellar_lab","05_wine_cellar",
+    "06_distillery","07_archives_cellar","08_cellar_maze","09_back_hall","10_daniels_room","11_study","12_storage","13_machine_room","14_elevator",
+    "15_prison_north","15_prison_south","16_cistern_entrance","17_control_room","18_cistern","19_morgue","20_sewer","21_torture_nave",
+    "22_torture_chancel","23_torture_transept","24_torture_choir_east","24_torture_choir_west","25_cell_tunnels","26_torture_nave_redux",
+    "26_zimmerman_vision","27_torture_chancel_redux","28_inner_sanctum","29_orb_chamber"};
+static const int kCampaignMapCount = int(sizeof(kCampaignMaps) / sizeof(kCampaignMaps[0]));
+void cLuxNetwork::UpdateLandingTest(cLuxMap* map) {
+    if(!map || IsClientReplica() || !gpBase->mpPlayer->GetCharacterBody() || mLandingIndex >= kCampaignMapCount) return;
+    int part = 0, parts = 1;
+    std::sscanf(std::getenv("AMNESIA_NET_TEST_LANDING"), "%d/%d", &part, &parts);
+    if(mLandingIndex < 0) { mLandingIndex = part; gpBase->mpMapHandler->ChangeMap(std::string(kCampaignMaps[part]) + ".map", "", "", ""); return; }
+    if(map->GetName() != kCampaignMaps[mLandingIndex]) return;
+    cLuxPlayer* host = gpBase->mpPlayer;
+    gpBase->mpMapHandler->CreatePlayer2(map);
+    cLuxPlayer* guest = gpBase->mpPlayer2;
+    cLuxPlayer* previous = mRemotePlayer2; mRemotePlayer2 = guest;
+    auto number = [](float value) { char text[24]; std::snprintf(text, sizeof(text), "%.2f", value); return std::string(text); };
+    // Un secondo e mezzo di sola fisica del personaggio: dove si ferma?
+    auto settle = [](cLuxPlayer* player) {
+        iCharacterBody* body = player->GetCharacterBody();
+        body->SetForceVelocity(0);
+        for(int i = 0; i < 90; ++i) body->Update(1.0f / 60.0f);
+        return body->GetFeetPosition();
+    };
+    for(int i = 0; i < map->GetPlayerStartNodeNum(); ++i) {
+        cLuxNode_PlayerStart* start = map->GetPlayerStartNode(i);
+        // 0 = cambio di livello e ingresso, 1 = rinascita al checkpoint.
+        for(int path = 0; path < 2; ++path) {
+            host->PlaceAtStartNode(start);
+            gpBase->mpMapHandler->PlacePlayer2NearPlayer1();
+            if(path == 0) PlaceRemotePlayer2();
+            const cVector3f from = host->GetCharacterBody()->GetPosition(), to = guest->GetCharacterBody()->GetPosition();
+            const cVector3f feet = guest->GetCharacterBody()->GetFeetPosition();
+            const cVector3f between = to - from; const float distance = between.Length();
+            const bool wall = distance > 0.01f && gpBase->mpMapHelper->GetClosestCharCollider(from, between / distance, distance, NULL, NULL, NULL);
+            const float hostY = settle(host).y, guestY = settle(guest).y;
+            const bool fell = guestY < hostY - 1.0f;
+            ++mLandingCount;
+            if(!wall && !fell) continue;
+            ++mLandingBad;
+            NetLog("[NET/TEST] Landing BAD " + map->GetName() + " " + start->GetName() + (path ? " checkpoint" : " level") +
+                (wall ? " behind_wall" : "") + (fell ? " fell" : "") + " distance=" + number(distance) + " guest_y=" + number(guestY) + " host_y=" + number(hostY) +
+                " feet=" + number(feet.x) + "," + number(feet.y) + "," + number(feet.z));
+        }
+    }
+    gpBase->mpMapHandler->DestroyPlayer2(map); mRemotePlayer2 = previous == guest ? NULL : previous;
+    NetLog("[NET/TEST] Landing map done " + map->GetName() + " starts=" + std::to_string(map->GetPlayerStartNodeNum()));
+    mLandingIndex += parts;
+    if(mLandingIndex < kCampaignMapCount) { gpBase->mpMapHandler->ChangeMap(std::string(kCampaignMaps[mLandingIndex]) + ".map", "", "", ""); return; }
+    NetLog(std::string("[NET/TEST] ") + (mLandingBad ? "FAILED" : "PASS") + " landing checked=" + std::to_string(mLandingCount) + " bad=" + std::to_string(mLandingBad));
+    mSmokeStart = std::chrono::steady_clock::now() - std::chrono::seconds(mSmokeSeconds);
+}
 void cLuxNetwork::UpdatePartyCampaign(cLuxMap* map, int expected) {
     const bool campaign = TestFlag("AMNESIA_NET_TEST_PARTY_CAMPAIGN"), maps = TestFlag("AMNESIA_NET_TEST_PARTY_MAPS");
     if((!campaign && !maps) || !mPartyTargetsDone || mPartyStage >= 90) return;
@@ -993,6 +1047,15 @@ void cLuxNetwork::UpdatePartyCampaign(cLuxMap* map, int expected) {
         cLuxPlayer* victim = NULL;
         EachLink([&](cLuxNetLink& link, uint8_t) { if(link.mSession && link.mSession->Connected() && guestPlayer(link)) victim = guestPlayer(link); });
         if(!victim) { fail("no guest to kill"); return; }
+        // Lontano dagli altri: alla rinascita deve tornare accanto all'host.
+        const cVector3f hostFeet = gpBase->mpPlayer->GetCharacterBody()->GetFeetPosition();
+        cLuxNode_PlayerStart* far = NULL; float farDistance = 0;
+        for(int i = 0; i < map->GetPlayerStartNodeNum(); ++i) {
+            const float distance = (map->GetPlayerStartNode(i)->GetPosition() - hostFeet).Length();
+            if(distance > farDistance) { far = map->GetPlayerStartNode(i); farDistance = distance; }
+        }
+        if(far) victim->PlaceAtStartNode(far);
+        NetLog("[NET/TEST] Party victim moved away metres=" + std::to_string(farDistance));
         victim->SetHealth(0);
         bool allDead = gpBase->mpPlayer->IsDead();
         EachLink([&](cLuxNetLink& link, uint8_t) { cLuxPlayer* player = guestPlayer(link); if(player && link.mSession && link.mSession->Connected()) allDead = allDead && player->IsDead(); });
@@ -1003,17 +1066,20 @@ void cLuxNetwork::UpdatePartyCampaign(cLuxMap* map, int expected) {
     if(mPartyStage == 5) {
         bool allAlive = !gpBase->mpPlayer->IsDead();
         EachLink([&](cLuxNetLink& link, uint8_t) { cLuxPlayer* player = guestPlayer(link); if(player && link.mSession && link.mSession->Connected()) allAlive = allAlive && !player->IsDead(); });
-        if(allAlive && PartyEveryoneInWorld(expected)) { NetLog("[NET/TEST] PASS party shared death and revival for every player"); mPartyStage = 90; }
-        else if(age > 40) fail("players did not revive together");
+        float farthest = 0;
+        EachLink([&](cLuxNetLink& link, uint8_t) {
+            cLuxPlayer* player = guestPlayer(link);
+            if(player && player->GetCharacterBody() && link.mSession && link.mSession->Connected())
+                farthest = std::max(farthest, (player->GetCharacterBody()->GetFeetPosition() - gpBase->mpPlayer->GetCharacterBody()->GetFeetPosition()).Length());
+        });
+        if(allAlive && farthest < 3 && PartyEveryoneInWorld(expected)) {
+            NetLog("[NET/TEST] PASS party shared death and revival for every player farthest_m=" + std::to_string(farthest)); mPartyStage = 90;
+        } else if(age > 40) fail("players did not revive together farthest_m=" + std::to_string(farthest));
         return;
     }
     // --- Mappe: tutta la campagna, una dopo l'altra.
-    static const char* campaignMaps[] = {"00_rainy_hall","01_old_archives","02_entrance_hall","03_archives","04_wine_cellar_lab","05_wine_cellar",
-        "06_distillery","07_archives_cellar","08_cellar_maze","09_back_hall","10_daniels_room","11_study","12_storage","13_machine_room","14_elevator",
-        "15_prison_north","15_prison_south","16_cistern_entrance","17_control_room","18_cistern","19_morgue","20_sewer","21_torture_nave",
-        "22_torture_chancel","23_torture_transept","24_torture_choir_east","24_torture_choir_west","25_cell_tunnels","26_torture_nave_redux",
-        "26_zimmerman_vision","27_torture_chancel_redux","28_inner_sanctum","29_orb_chamber"};
-    const size_t mapCount = sizeof(campaignMaps) / sizeof(campaignMaps[0]);
+    const auto& campaignMaps = kCampaignMaps;
+    const size_t mapCount = size_t(kCampaignMapCount);
     if(mPartyStage == 50) {
         if(mPartyMapIndex >= mapCount) {
             NetLog("[NET/TEST] PASS party loaded every campaign map maps=" + std::to_string(mapCount) + " players=" + std::to_string(expected) +
@@ -1584,42 +1650,7 @@ bool cLuxNetwork::UpdateQADrive(float timeStep) {
     return true;
 }
 bool cLuxNetwork::PlaceRemotePlayer2() {
-    iCharacterBody* body = mRemotePlayer2->GetCharacterBody();
-    iCharacterBody* hostBody = gpBase->mpPlayer->GetCharacterBody();
-    iPhysicsWorld* world = gpBase->mpMapHandler->GetCurrentMap()->GetPhysicsWorld();
-    // Local co-op's unconditional one-metre offset can put P2 inside a wall.
-    // Test the actual character shape against the host's world before spawning.
-    auto fits = [&](const cVector3f& feet) {
-        const cVector3f centre = feet + cVector3f(0, body->GetCurrentShape()->GetSize().y / 2, 0);
-        return !world->CheckShapeWorldCollision(NULL, body->GetCurrentShape(), cMath::MatrixTranslate(centre), NULL, false, true, NULL, false);
-    };
-    auto place = [&](const cVector3f& feet) { body->SetFeetPosition(feet); body->Update(0.001f); };
-    // Small lifts clear uneven floors and steps; gravity settles the body.
-    const float lifts[] = { 0.03f, 0.2f, 0.4f };
-    const float radii[] = { 1.0f, 0.8f, 1.3f, 0.6f, 1.6f, 2.0f };
-    for (float lift : lifts) {
-        for (float radius : radii) {
-            for (int direction = 0; direction < 8; ++direction) {
-                float angle = hostBody->GetYaw() + direction * 0.785398163f;
-                cVector3f feet = hostBody->GetFeetPosition() + cVector3f(std::cos(angle) * radius, lift, -std::sin(angle) * radius);
-                if (fits(feet)) { place(feet); return true; }
-            }
-        }
-    }
-    // Nothing free around the host -- a crawl tunnel or a shaft, such as the
-    // landing under the 15_prison_south hole (2026-10-22: every load of that
-    // save closed the session). Online players never collide with each other,
-    // and the host's own shape already fits where it stands, so share that
-    // spot, crouching P2 when the host is crouched under a low ceiling. Never
-    // refuse: a slightly imperfect spawn is pushed out by the character body,
-    // while closing the session made the save unplayable.
-    const cVector3f hostFeet = hostBody->GetFeetPosition() + cVector3f(0, 0.01f, 0);
-    if (hostBody->GetActiveSize() == 1 && mRemotePlayer2->GetCurrentMoveState() == eLuxMoveState_Normal) {
-        static_cast<cLuxMoveState_Normal*>(mRemotePlayer2->GetMoveStateData(eLuxMoveState_Normal))->SetCrouch(true);
-    }
-    NetLog(std::string("[NET/PLAYER] Remote spawn fallback: sharing the host position") +
-        (body->GetActiveSize() == 1 ? " crouched" : "") + (fits(hostFeet) ? "" : " (shape still touching; body will resolve)"));
-    place(hostFeet);
+    gpBase->mpMapHandler->PlacePlayerBeside(mRemotePlayer2, gpBase->mpPlayer);
     return true;
 }
 // Esegue i comandi non ancora confermati con il corpo del personaggio del

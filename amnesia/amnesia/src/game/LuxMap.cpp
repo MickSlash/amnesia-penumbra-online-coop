@@ -482,6 +482,14 @@ void cLuxMap::PlacePlayerAtStartPos(const tString& asPosName)
         if((gpBase->mpMapHandler->GetCoopMode() || (gpBase->mpNetwork && gpBase->mpNetwork->HasNetworkPlayers())) && gpBase->mpPlayer2)
 		{
 			gpBase->mpMapHandler->PlacePlayer2NearPlayer1();
+			// Fino a 4 giocatori: anche gli altri ospiti, se hanno già un corpo in
+			// questa mappa (rinascita al checkpoint). Prima restavano dove erano morti.
+			cLuxPlayer *vPlayers[4]; const int lPlayers = CoopPlayers(vPlayers, 4);
+			for(int i=0; i<lPlayers; ++i)
+			{
+				if(vPlayers[i]==gpBase->mpPlayer || vPlayers[i]==gpBase->mpPlayer2) continue;
+				gpBase->mpMapHandler->PlacePlayerBeside(vPlayers[i], gpBase->mpPlayer);
+			}
 		}
 	}
 }

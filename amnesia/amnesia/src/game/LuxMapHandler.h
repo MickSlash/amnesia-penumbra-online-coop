@@ -229,6 +229,11 @@ public:
 	// transitions, checkpoint respawns and the debug teleports).
 	void PlacePlayer2NearPlayer1();
 
+	// Mette apMover accanto ad apTarget, in un punto che si raggiunge da lì
+	// camminando: nessun muro in mezzo e pavimento sotto. Se non ce n'è,
+	// condivide la posizione (accovacciato, se lo è anche apTarget).
+	void PlacePlayerBeside(cLuxPlayer *apMover, cLuxPlayer *apTarget);
+
 	// Debug: teleport one player to the other's position (offset a step to
 	// the side). Used by the Player Teleport debug option (F1 / F2 / sticks).
 	void TeleportPlayerToOther(cLuxPlayer *apMover, cLuxPlayer *apTarget);

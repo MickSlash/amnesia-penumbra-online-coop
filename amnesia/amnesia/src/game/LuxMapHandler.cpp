@@ -21,6 +21,7 @@
 #include "LuxNetwork.h"
 
 #include "LuxMap.h"
+#include "LuxMapHelper.h"
 #include "LuxPlayer.h"
 #include "LuxPlayerHands.h"
 #include "LuxJournal.h"
@@ -1315,24 +1316,115 @@ void cLuxMapHandler::CreatePlayer2(cLuxMap* apMap)
 
 //-----------------------------------------------------------------------
 
+void cLuxMapHandler::PlacePlayerBeside(cLuxPlayer *apMover, cLuxPlayer *apTarget)
+{
+	if(mpCurrentMap==NULL || apMover==NULL || apTarget==NULL || apMover==apTarget) return;
+	iCharacterBody *pBody = apMover->GetCharacterBody();
+	iCharacterBody *pTarget = apTarget->GetCharacterBody();
+	if(pBody==NULL || pTarget==NULL) return;
+
+	iPhysicsWorld *pWorld = mpCurrentMap->GetPhysicsWorld();
+	const cVector3f vTargetFeet = pTarget->GetFeetPosition();
+
+	auto Fits = [&](const cVector3f& avFeet)
+	{
+		iCollideShape *pShape = pBody->GetCurrentShape();
+		return pWorld->CheckShapeWorldCollision(NULL, pShape, cMath::MatrixTranslate(avFeet + cVector3f(0, pShape->GetSize().y/2, 0)),
+												NULL, false, true, NULL, false)==false;
+	};
+	auto Floor = [&](const cVector3f& avFeet, float *apY)
+	{
+		float fDist = 0;
+		const float fStart = avFeet.y + 0.2f;
+		if(gpBase->mpMapHelper->GetClosestCharCollider(cVector3f(avFeet.x, fStart, avFeet.z), cVector3f(0,-1,0), 3.0f, &fDist, NULL, NULL)==false) return false;
+		*apY = fStart - fDist;
+		return true;
+	};
+
+	float fTargetFloor = 0;
+	const bool bTargetFloor = Floor(vTargetFeet, &fTargetFloor);
+
+	// Un posto vuoto non basta: le gallerie sono gusci sottili e subito oltre la
+	// parete c'è il vuoto (15_prison_north, sotto il buco della prigione). Il
+	// corpo viene quindi spostato a passi di 10 cm a partire da apTarget.
+	const int lDirs = 8, lSteps = 20;
+	auto Search = [&]()
+	{
+		const float vLifts[] = { 0.03f, 0.2f, 0.4f };
+		float fStartY = 0; bool bStart = false;
+		for(float fLift : vLifts)
+			if(Fits(vTargetFeet + cVector3f(0, fLift, 0))) { fStartY = vTargetFeet.y + fLift; bStart = true; break; }
+		if(bStart==false) return false;
+
+		float vHeight[lDirs][lSteps+1]; int vReach[lDirs]; cVector3f vDir[lDirs];
+		for(int i=0; i<lDirs; ++i)
+		{
+			const float fAngle = pTarget->GetYaw() + i * kPi2f * 0.5f;
+			vDir[i] = cVector3f(cosf(fAngle), 0, -sinf(fAngle));
+			vHeight[i][0] = fStartY; vReach[i] = 0;
+			for(int lStep=1; lStep<=lSteps; ++lStep)
+			{
+				const float vClimb[] = { 0, 0.1f, 0.2f, -0.1f };
+				bool bFree = false;
+				for(float fClimb : vClimb)
+				{
+					cVector3f vFeet = vTargetFeet + vDir[i] * (lStep * 0.1f);
+					vFeet.y = vHeight[i][lStep-1] + fClimb;
+					if(Fits(vFeet)==false) continue;
+					vHeight[i][lStep] = vFeet.y; bFree = true; break;
+				}
+				if(bFree==false) break;
+				vReach[i] = lStep;
+			}
+		}
+
+		const int vWanted[] = { 10, 8, 13, 6, 16, 20 };
+		for(int lStep : vWanted)
+		for(int i=0; i<lDirs; ++i)
+		{
+			if(vReach[i] < lStep) continue;
+			cVector3f vFeet = vTargetFeet + vDir[i] * (lStep * 0.1f);
+			vFeet.y = vHeight[i][lStep];
+			float fFloor = 0;
+			if(bTargetFloor && (Floor(vFeet, &fFloor)==false || fFloor < fTargetFloor - 0.6f)) continue;
+
+			pBody->SetFeetPosition(vFeet);
+			return true;
+		}
+		return false;
+	};
+
+	bool bPlaced = Search();
+	if(bPlaced==false && pTarget->GetActiveSize()==1 && pBody->GetActiveSize()!=1 && apMover->GetCurrentMoveState()==eLuxMoveState_Normal)
+	{
+		static_cast<cLuxMoveState_Normal*>(apMover->GetMoveStateData(eLuxMoveState_Normal))->SetCrouch(true);
+		bPlaced = Search();
+	}
+	if(bPlaced==false)
+	{
+		// Cunicolo o pozzo senza posto: i giocatori online si attraversano, e il
+		// corpo di apTarget lì ci sta già. Mai rifiutare: chiudere la sessione
+		// rendeva il salvataggio ingiocabile (22/10/2026).
+		const cVector3f vFeet = vTargetFeet + cVector3f(0, 0.01f, 0);
+		Log("[NET/PLAYER] Remote spawn fallback: sharing the host position%s%s\n", pBody->GetActiveSize()==1 ? " crouched" : "",
+			Fits(vFeet) ? "" : " (shape still touching; body will resolve)");
+		pBody->SetFeetPosition(vFeet);
+	}
+	pBody->SetForceVelocity(0);
+	pBody->SetYaw(pTarget->GetYaw());
+	if(apMover->GetCamera()) apMover->GetCamera()->SetYaw(pTarget->GetYaw());
+	pBody->Update(0.001f);
+}
+
+//-----------------------------------------------------------------------
+
 void cLuxMapHandler::PlacePlayer2NearPlayer1()
 {
 	cLuxPlayer *pP2 = gpBase->mpPlayer2;
 	if (!pP2 || !pP2->GetCharacterBody()) return;
 
-	iCharacterBody *pP1Body = gpBase->mpPlayer->GetCharacterBody();
-	if (!pP1Body) return;
-
-	// Offset P2 to P1's right so they don't spawn inside each other.
-	cVector3f vP1Pos = pP1Body->GetFeetPosition();
-	float fYaw = pP1Body->GetYaw();
-	cVector3f vRight(cosf(fYaw), 0, -sinf(fYaw));
-	pP2->GetCharacterBody()->SetFeetPosition(vP1Pos + vRight * 1.0f);
-	pP2->GetCharacterBody()->SetYaw(fYaw);
-	pP2->GetCamera()->SetYaw(fYaw);
+	PlacePlayerBeside(pP2, gpBase->mpPlayer);
 	pP2->GetCamera()->SetPitch(0);
-
-	pP2->GetCharacterBody()->Update(0.001f);
 }
 
 //-----------------------------------------------------------------------
@@ -1345,17 +1437,9 @@ void cLuxMapHandler::TeleportPlayerToOther(cLuxPlayer *apMover, cLuxPlayer *apTa
 	iCharacterBody *pTargetBody = apTarget->GetCharacterBody();
 	if(pMoverBody==NULL || pTargetBody==NULL) return;
 
-	// Land a step to the target's right, facing the same way they do, with
+	// Land a step to the target's side, facing the same way they do, with
 	// any falling/knockback speed cleared.
-	cVector3f vPos = pTargetBody->GetFeetPosition();
-	float fYaw = pTargetBody->GetYaw();
-	cVector3f vRight(cosf(fYaw), 0, -sinf(fYaw));
-
-	pMoverBody->SetFeetPosition(vPos + vRight * 0.8f);
-	pMoverBody->SetForceVelocity(0);
-	pMoverBody->SetYaw(fYaw);
-	apMover->GetCamera()->SetYaw(fYaw);
-	pMoverBody->Update(0.001f);
+	PlacePlayerBeside(apMover, apTarget);
 
 	// Liquid areas only clear the in-water flag for a body they can still see,
 	// so teleporting out of water left the mover swimming forever: water speed
