@@ -12,6 +12,15 @@ criteria. This preparation does not change the playable Windows mod.
 
 ## Online co-op: experimental Windows x64 build
 
+### 0.7.2: guests outside the map in tunnels
+
+After the hole in the Prison floor the second player could land outside the tunnel, unable
+to walk or falling out of the map; the same happened at two checkpoints (that tunnel and the
+Cistern). A guest is now placed only where the host could walk to, with a floor below,
+otherwise in the host's own spot. After a shared death guests 3 and 4 also return to the
+checkpoint. The fix runs on the host, so the host needs 0.7.2; the protocol is unchanged
+and 0.7.0, 0.7.1 and 0.7.2 can play together.
+
 ### 0.7.1: start error 0xc000007b and Refinery crash
 
 The package now includes the 64-bit OpenAL (OpenAL Soft 1.25.2) and Visual C++ runtime, and

@@ -12,7 +12,7 @@ their own movement predicted locally so it does not feel laggy.
 
 | Folder | Game | Engine | Status |
 | --- | --- | --- | --- |
-| [`amnesia/`](amnesia/README.md) | Amnesia: The Dark Descent | HPL2 (64-bit fork) | **Playable**, experimental 0.7.1 (2-4 players) |
+| [`amnesia/`](amnesia/README.md) | Amnesia: The Dark Descent | HPL2 (64-bit fork) | **Playable**, experimental 0.7.2 (2-4 players) |
 | [`penumbra/`](penumbra/README.md) | Penumbra: Overture | HPL1 | Experimental 0.7 |
 | [`bunker/`](bunker/README.md) | Amnesia: The Bunker | official add-on + bridge | Early work in progress, not playable yet |
 
@@ -24,6 +24,9 @@ their own movement predicted locally so it does not feel laggy.
 ### What works
 
 - The original campaign for two players, started fresh or continued from a save.
+- **v0.7.2** fixes guests placed outside the map in narrow places (the tunnel under the
+  Prison) and guests 3 and 4 left behind after a shared death. Same protocol as 0.7.0 and
+  0.7.1; the host needs 0.7.2.
 - **v0.7.1** fixes the start error `0xc000007b` on PCs without the 64-bit OpenAL, and a
   host crash when an object broke while another player was holding it (the blocked pulley
   in the Refinery). 0.7.0 and 0.7.1 can play together, but the host needs 0.7.1.

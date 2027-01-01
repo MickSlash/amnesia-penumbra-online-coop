@@ -1,5 +1,14 @@
 # Installare e giocare ad Amnesia Online Co-op
 
+## Novità della 0.7.2: ospiti fuori dalla mappa nei cunicoli
+
+Dopo il buco nel pavimento della prigione il secondo giocatore poteva comparire fuori dalla
+galleria, senza poter camminare o cadendo nel vuoto; succedeva anche a due checkpoint (la
+stessa galleria e la cisterna). Ora un ospite compare solo dove l'host può arrivare
+camminando, altrimenti nella posizione dell'host. Dopo una morte condivisa tornano al
+checkpoint anche gli ospiti 3 e 4. La correzione agisce sull'host: basta che abbia lui la
+0.7.2. Le versioni 0.7.0, 0.7.1 e 0.7.2 possono giocare insieme.
+
 ## Novità della 0.7.1: errore di avvio 0xc000007b e crash della raffineria
 
 Il pacchetto contiene OpenAL a 64 bit e il runtime Visual C++: sui PC senza OpenAL a
